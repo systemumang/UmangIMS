@@ -22,7 +22,6 @@ export default function LearnView() {
       <header className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold text-slate-900">Learn IMS</h1>
-          <p className="mt-1 text-sm text-slate-600">Practice everyday purchase workflows.</p>
         </div>
         <button type="button" onClick={triggerPrintCaseStudies} className={`${buttonClass} border border-slate-200 bg-white text-slate-700 hover:bg-slate-50`}>
           <Printer size={16} /> Download PDF
