@@ -17713,7 +17713,9 @@ function setStaticCacheHeaders(res, filePath) {
     res.setHeader('Expires', '0');
     return;
   }
-  if (/\.[A-Za-z0-9_-]{8,}\.(?:js|css)$/.test(filePath)) {
+  // Vite names built files like assets/index-DdgAzupQ.js (content hash after a
+  // dash), so they never change and can be cached by the browser and CDN.
+  if (/[\\/]assets[\\/][^\\/]+-[A-Za-z0-9_-]{8,}\.(?:js|css|woff2?|png|jpe?g|svg|webp)$/.test(filePath)) {
     res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
     return;
   }
