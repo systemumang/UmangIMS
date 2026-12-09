@@ -220,6 +220,9 @@ export default function App() {
     const timer = window.setInterval(() => setCountsRefreshTick((x) => x + 1), 120_000);
     return () => window.clearInterval(timer);
   }, []);
+  // All sidebar numbers come from one cached server request.  If that request
+  // fails (e.g. an older server build), fall back to loading each list.
+  const [sidebarCountsFallback, setSidebarCountsFallback] = useState(false);
   const inFlightRef = useRef(0);
   const mountedRef = useRef(true);
   const hideTimerRef = useRef<number | null>(null);
@@ -283,7 +286,7 @@ export default function App() {
   }, [writeFlowActive]);
 
 	  useEffect(() => {
-	    if (!currentUser) return;
+	    if (!currentUser) return; if (!sidebarCountsFallback) return;
 	    const ac = new AbortController();
 	    Promise.all([
 	      fetchQueueApprovePr(undefined, ac.signal).then((r) => ['queueApprovePr', r.length] as const).catch(() => null),
@@ -310,10 +313,10 @@ export default function App() {
       })
       .catch(() => {});
     return () => ac.abort();
-	  }, [currentUser, countsViewTick, countsRefreshTick]);
+	  }, [currentUser, countsViewTick, countsRefreshTick, sidebarCountsFallback]);
 
 	  useEffect(() => {
-	    if (!currentUser) return;
+	    if (!currentUser) return; if (!sidebarCountsFallback) return;
 	    const ac = new AbortController();
 		    Promise.all([
 	      fetchOperationsPrs(undefined, ac.signal).then((r) => ['prs', r.length] as const).catch(() => null),
@@ -333,10 +336,10 @@ export default function App() {
       })
       .catch(() => {});
     return () => ac.abort();
-	  }, [currentUser, countsViewTick, countsRefreshTick]);
+	  }, [currentUser, countsViewTick, countsRefreshTick, sidebarCountsFallback]);
 
       useEffect(() => {
-        if (!currentUser) return;
+        if (!currentUser) return; if (!sidebarCountsFallback) return;
         Promise.all([
           listIssues().then((rows) => rows.length).catch(() => 0),
           listReturns().then((rows) => rows.length).catch(() => 0),
@@ -353,10 +356,10 @@ export default function App() {
             });
           })
           .catch(() => {});
-      }, [currentUser, countsViewTick, countsRefreshTick]);
+      }, [currentUser, countsViewTick, countsRefreshTick, sidebarCountsFallback]);
 
 		  useEffect(() => {
-		    if (!currentUser) return;
+		    if (!currentUser) return; if (!sidebarCountsFallback) return;
 		    const ac = new AbortController();
 		    Promise.all([
 		      fetchFirms(ac.signal).then((r) => ['firms', r.length] as const),
@@ -404,7 +407,29 @@ export default function App() {
       })
       .catch(() => {});
     return () => ac.abort();
-  }, [currentUser, countsViewTick, countsRefreshTick]);
+  }, [currentUser, countsViewTick, countsRefreshTick, sidebarCountsFallback]);
+
+  useEffect(() => {
+    if (!currentUser || sidebarCountsFallback) return;
+    const ac = new AbortController();
+    fetch('/api/sidebar-counts', { signal: ac.signal })
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`sidebar-counts ${res.status}`);
+        return res.json();
+      })
+      .then((data: { queue?: Record<string, number>; purchase?: Record<string, number>; stock?: Record<string, number>; masters?: Record<string, number> }) => {
+        if (data.queue) setPendingQueueCounts((prev) => ({ ...prev, ...(data.queue as Partial<Record<PendingQueueKey, number>>) }));
+        if (data.purchase) setPurchaseMastersCounts((prev) => ({ ...prev, ...(data.purchase as Partial<Record<PurchaseMastersTab, number>>) }));
+        if (data.stock) setStockCounts((prev) => ({ ...prev, inventory: 0, ...(data.stock as Partial<Record<StockCountKey, number>>) }));
+        if (data.masters) setMastersCounts((prev) => ({ ...prev, ...(data.masters as Partial<Record<MastersTab, number>>) }));
+      })
+      .catch((e) => {
+        if (ac.signal.aborted) return;
+        console.warn('Sidebar counts endpoint failed, loading lists individually.', e);
+        setSidebarCountsFallback(true);
+      });
+    return () => ac.abort();
+  }, [currentUser, countsViewTick, countsRefreshTick, sidebarCountsFallback]);
 
 				  const topBar = useMemo(() => {
 				    if (view === 'dashboard') return { title: 'Dashboard', showSearch: false };

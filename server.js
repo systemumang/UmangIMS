@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
+import http from 'node:http';
+import { Socket } from 'node:net';
 import mysql from 'mysql2/promise';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 
@@ -100,6 +102,12 @@ async function resolveItemPhotoUrls(pool, photos) {
     return stored != null ? String(stored) : null;
   });
 }
+
+// Any change (POST/PUT/PATCH/DELETE) makes the cached sidebar counts stale.
+app.use('/api', (req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') res.on('finish', () => { sidebarCountsCache.staleAt = 0; });
+  next();
+});
 
 app.use('/uploads', express.static(uploadsDir, { index: false }));
 
@@ -1489,6 +1497,157 @@ app.delete('/api/masters/gst-rates/:id', async (req, res) => {
     res.json({ ok: true });
   } catch (e) {
     if (await sendDeleteInUseError(res, pool, id, e, 'GST rate')) return;
+    res.status(500).json({ error: e instanceof Error ? e.message : String(e) });
+  }
+});
+
+// --- Sidebar counts -------------------------------------------------------
+// The sidebar used to call ~50 list APIs per user just to show numbers.  This
+// endpoint runs the same list handlers in-process (so counts match exactly),
+// shares the result between all users for a short time, and recomputes as soon
+// as anything is saved.
+const SIDEBAR_COUNTS_TTL_MS = 45 * 1000;
+const sidebarCountsCache = { value: null, staleAt: 0, inFlight: null };
+const SIDEBAR_COUNT_SOURCES = [
+  ['queue', 'queueApprovePr', '/api/queues/approve-pr', 'rows'],
+  ['queue', 'queueCreatePo', '/api/queues/create-po', 'rows'],
+  ['queue', 'queueDraftPo', '/api/operations/pos?status=Draft', 'rows'],
+  ['queue', 'queueCheckPo', '/api/queues/check-po', 'rows'],
+  ['queue', 'queueSendPo', '/api/queues/send-po', 'rows'],
+  ['queue', 'queueCreateGrn', '/api/queues/create-grn?poType=Goods', 'rows'],
+  ['queue', 'queueCreateSrn', '/api/queues/create-grn?poType=Services', 'rows'],
+  ['queue', 'queueCheckQuality', '/api/queues/check-quality', 'rows'],
+  ['queue', 'queueEnterInvoice', '/api/queues/enter-invoice', 'rows'],
+  ['queue', 'queueEnterCreditVoucher', '/api/queues/enter-credit-voucher', 'rows'],
+  ['queue', 'queueApproveInvoice', '/api/queues/approve-invoice', 'rows'],
+  ['queue', 'queueApproveCreditVoucher', '/api/queues/approve-credit-voucher', 'rows'],
+  ['queue', 'queueTallyEntry', '/api/queues/tally-entry', 'rows'],
+  ['queue', 'queueLinkInvoiceGrn', '/api/queues/link-invoice-grn', 'rows'],
+  ['queue', 'queuePayment', '/api/queues/payment', 'rows'],
+  ['queue', 'queueCreditVoucherPayment', '/api/queues/credit-voucher-payment', 'rows'],
+  ['purchase', 'prs', '/api/operations/prs', 'rows'],
+  ['purchase', 'pos', '/api/operations/pos', 'rows'],
+  ['purchase', 'supplierAdvances', '/api/operations/supplier-advances', 'rows'],
+  ['purchase', 'pendingAdjustments', '/api/operations/advances', 'rows'],
+  ['purchase', 'grns', '/api/operations/grns', 'rows'],
+  ['purchase', 'invoices', '/api/operations/invoices', 'rows'],
+  ['purchase', 'excessPaidInvoices', '/api/queues/excess-paid-invoices', 'rows'],
+  ['purchase', 'creditVouchers', '/api/operations/credit-vouchers', 'rows'],
+  ['purchase', 'payments', '/api/operations/payments', 'rows'],
+  ['stock', 'issueMaster', '/api/stock-transactions/issues', 'issues'],
+  ['stock', 'returnMaster', '/api/stock-transactions/returns', 'returns'],
+  ['stock', 'damageMaster', '/api/stock-transactions/damages', 'damages'],
+  ['stock', 'transferMaster', '/api/stock-transactions/transfers', 'transfers'],
+  ['masters', 'firms', '/api/masters/firms', 'firms'],
+  ['masters', 'stores', '/api/masters/stores', 'stores'],
+  ['masters', 'departments', '/api/masters/departments', 'departments'],
+  ['masters', 'users', '/api/masters/users', 'users'],
+  ['masters', 'suppliers', '/api/masters/suppliers', 'suppliers'],
+  ['masters', 'states', '/api/masters/states', 'states'],
+  ['masters', 'cities', '/api/masters/cities', 'cities'],
+  ['masters', 'customers', '/api/masters/customers', 'customers'],
+  ['masters', 'transporters', '/api/masters/transporters', 'transporters'],
+  ['masters', 'vehicles', '/api/masters/vehicles', 'vehicles'],
+  ['masters', 'projects', '/api/masters/projects', 'projects'],
+  ['masters', 'units', '/api/masters/units', 'units'],
+  ['masters', 'priorities', '/api/masters/priorities', 'priorities'],
+  ['masters', 'itemCategories', '/api/masters/item-categories', 'itemCategories'],
+  ['masters', 'itemNames', '/api/masters/item-names', 'itemNames'],
+  ['masters', 'items', '/api/masters/items', 'items'],
+];
+
+// Run a GET through this Express app without a network round trip.
+function internalGetJson(url) {
+  return new Promise((resolve, reject) => {
+    const req = new http.IncomingMessage(new Socket());
+    req.method = 'GET';
+    req.url = url;
+    req.headers = { host: 'localhost', accept: 'application/json' };
+    req.push(null);
+    const res = new http.ServerResponse(req);
+    const chunks = [];
+    const add = (chunk, enc) => {
+      if (chunk == null || typeof chunk === 'function') return;
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), typeof enc === 'string' ? enc : 'utf8'));
+    };
+    res.write = (chunk, enc, cb) => {
+      add(chunk, enc);
+      if (typeof enc === 'function') enc();
+      else if (typeof cb === 'function') cb();
+      return true;
+    };
+    res.end = (chunk, enc, cb) => {
+      add(chunk, enc);
+      const status = res.statusCode;
+      const text = Buffer.concat(chunks).toString('utf8');
+      if (status >= 400) reject(new Error(`${url} -> ${status}`));
+      else {
+        try {
+          resolve(JSON.parse(text));
+        } catch {
+          reject(new Error(`${url} returned non-JSON`));
+        }
+      }
+      if (typeof enc === 'function') enc();
+      else if (typeof cb === 'function') cb();
+      return res;
+    };
+    app.handle(req, res, (err) => reject(err || new Error(`${url} not handled`)));
+  });
+}
+
+async function computeSidebarCounts() {
+  const out = { queue: {}, purchase: {}, stock: {}, masters: {}, failed: [] };
+  const jobs = SIDEBAR_COUNT_SOURCES.map(([group, key, url, field]) => async () => {
+    try {
+      const data = await internalGetJson(url);
+      const list = data?.[field];
+      out[group][key] = Array.isArray(list) ? list.length : 0;
+    } catch (e) {
+      out.failed.push(key);
+      console.error('Sidebar count failed:', key, e instanceof Error ? e.message : e);
+    }
+  });
+  jobs.push(async () => {
+    try {
+      const specData = await internalGetJson('/api/masters/specifications');
+      const specs = Array.isArray(specData?.specifications) ? specData.specifications : [];
+      out.masters.specs = specs.length;
+      const ids = new Set(specs.map((x) => String(x?.id ?? '')));
+      const valueData = await internalGetJson('/api/masters/specification-values');
+      const values = Array.isArray(valueData?.specificationValues) ? valueData.specificationValues : [];
+      out.masters.specValues = values.filter((v) => ids.has(String(v?.specificationId ?? ''))).length;
+    } catch (e) {
+      out.failed.push('specs');
+      console.error('Sidebar count failed: specs', e instanceof Error ? e.message : e);
+    }
+  });
+  // A few at a time so the database pool isn't flooded.
+  const queue = jobs.slice();
+  await Promise.all(Array.from({ length: 4 }, async () => {
+    while (queue.length) await queue.shift()();
+  }));
+  out.generatedAt = new Date().toISOString();
+  return out;
+}
+
+app.get('/api/sidebar-counts', async (_req, res) => {
+  try {
+    const now = Date.now();
+    if (sidebarCountsCache.value && now < sidebarCountsCache.staleAt) return res.json(sidebarCountsCache.value);
+    if (!sidebarCountsCache.inFlight) {
+      sidebarCountsCache.inFlight = computeSidebarCounts()
+        .then((value) => {
+          sidebarCountsCache.value = value;
+          sidebarCountsCache.staleAt = Date.now() + SIDEBAR_COUNTS_TTL_MS;
+          return value;
+        })
+        .finally(() => {
+          sidebarCountsCache.inFlight = null;
+        });
+    }
+    res.json(await sidebarCountsCache.inFlight);
+  } catch (e) {
     res.status(500).json({ error: e instanceof Error ? e.message : String(e) });
   }
 });
