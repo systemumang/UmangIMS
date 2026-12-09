@@ -225,6 +225,79 @@ async function repairMissingItemSpecificationValues(pool, { itemId = '' } = {}) 
   return { specificationValuesCreated, mappingsCreated };
 }
 
+// Approved (QC accepted) and received (GRN) quantities per invoice.  These used
+// to be nested derived-table joins that took close to a minute on the live DB,
+// timing out the invoice queues and the sidebar counts.  Computing them from
+// two small grouped queries is equivalent and fast.
+async function fillInvoiceQcQty(pool, rows, opts = {}) {
+  const approvedKey = opts.approvedKey || 'totalApprovedQty';
+  const grnKey = opts.grnKey || null;
+  const list = Array.isArray(rows) ? rows : [];
+  for (const r of list) {
+    r[approvedKey] = 0;
+    if (grnKey) r[grnKey] = 0;
+  }
+  const invoiceIds = Array.from(new Set(list.map((r) => String(r.invoiceId ?? '')).filter(Boolean)));
+  if (!invoiceIds.length) return;
+  const [iiRows] = await pool.query(
+    `SELECT ii.invoice_id AS invoiceId, ii.item_id AS itemId, ii.quantity AS quantity, inv.po_id AS poId
+       FROM invoice_items ii
+       INNER JOIN invoices inv ON inv.id = ii.invoice_id
+      WHERE ii.invoice_id IN (?)`,
+    [invoiceIds]
+  );
+  const items = Array.isArray(iiRows) ? iiRows : [];
+  const poIds = Array.from(new Set(items.map((r) => (r.poId == null ? '' : String(r.poId))).filter(Boolean)));
+  const keyOf = (poId, itemId) => `${String(poId)}\u0000${String(itemId)}`;
+  const approvedByPoItem = new Map();
+  const receivedByPoItem = new Map();
+  if (poIds.length) {
+    const [qcRows] = await pool.query(
+      `SELECT g.po_id AS poId, qc.item_id AS itemId, SUM(COALESCE(qc.accepted_qty, 0)) AS qty
+         FROM grns g
+         INNER JOIN qc_records qc ON qc.grn_id = g.id
+        WHERE g.po_id IN (?)
+        GROUP BY g.po_id, qc.item_id`,
+      [poIds]
+    );
+    for (const r of Array.isArray(qcRows) ? qcRows : []) {
+      if (r.poId != null && r.itemId != null) approvedByPoItem.set(keyOf(r.poId, r.itemId), Number(r.qty ?? 0) || 0);
+    }
+    if (grnKey) {
+      const [grnRows] = await pool.query(
+        `SELECT g.po_id AS poId, gi.item_id AS itemId, SUM(COALESCE(gi.received_qty, 0)) AS qty
+           FROM grns g
+           INNER JOIN grn_items gi ON gi.grn_id = g.id
+          WHERE g.po_id IN (?)
+          GROUP BY g.po_id, gi.item_id`,
+        [poIds]
+      );
+      for (const r of Array.isArray(grnRows) ? grnRows : []) {
+        if (r.poId != null && r.itemId != null) receivedByPoItem.set(keyOf(r.poId, r.itemId), Number(r.qty ?? 0) || 0);
+      }
+    }
+  }
+  const approvedByInvoice = new Map();
+  const receivedByInvoice = new Map();
+  for (const it of items) {
+    const invoiceId = String(it.invoiceId ?? '');
+    const qty = Number(it.quantity ?? 0) || 0;
+    const matchable = it.poId != null && it.itemId != null;
+    const k = matchable ? keyOf(it.poId, it.itemId) : '';
+    const approved = matchable ? approvedByPoItem.get(k) ?? 0 : 0;
+    approvedByInvoice.set(invoiceId, (approvedByInvoice.get(invoiceId) ?? 0) + Math.min(qty, approved));
+    if (grnKey) {
+      const received = matchable ? receivedByPoItem.get(k) ?? 0 : 0;
+      receivedByInvoice.set(invoiceId, (receivedByInvoice.get(invoiceId) ?? 0) + Math.min(qty, received));
+    }
+  }
+  for (const r of list) {
+    const id = String(r.invoiceId ?? '');
+    r[approvedKey] = approvedByInvoice.get(id) ?? 0;
+    if (grnKey) r[grnKey] = receivedByInvoice.get(id) ?? 0;
+  }
+}
+
 async function runScheduledSpecValueRepair() {
   if (specValueRepairRunning) return;
   const pool = getMysqlPool();
@@ -3849,7 +3922,7 @@ app.get('/api/queues/tally-entry', async (req, res) => {
         s.name AS supplierName,
         COALESCE(invq.totalInvoiceQty, 0) AS totalInvoiceQty,
         COALESCE(linkq.totalLinkedQty, 0) AS totalLinkedQty,
-        COALESCE(qcq.totalApprovedQty, 0) AS totalApprovedQty
+        0 AS totalApprovedQty
       FROM invoices inv
       INNER JOIN purchase_orders po ON po.id = inv.po_id
       LEFT JOIN purchase_requisitions pr ON pr.id = po.pr_id
@@ -3867,28 +3940,12 @@ app.get('/api/queues/tally-entry', async (req, res) => {
         LEFT JOIN grn_invoice_item_links gil ON gil.invoice_item_id = ii.id
         GROUP BY ii.invoice_id
       ) linkq ON linkq.invoiceId = inv.id
-      LEFT JOIN (
-        SELECT
-          ii.invoice_id AS invoiceId,
-          SUM(LEAST(COALESCE(ii.quantity, 0), COALESCE(qct.approvedQty, 0))) AS totalApprovedQty
-        FROM invoice_items ii
-        INNER JOIN invoices inv2 ON inv2.id = ii.invoice_id
-        LEFT JOIN (
-          SELECT
-            g.po_id AS poId,
-            qc.item_id AS itemId,
-            SUM(COALESCE(qc.accepted_qty, 0)) AS approvedQty
-          FROM grns g
-          INNER JOIN qc_records qc ON qc.grn_id = g.id
-          GROUP BY g.po_id, qc.item_id
-        ) qct ON qct.poId = inv2.po_id AND qct.itemId = ii.item_id
-        GROUP BY ii.invoice_id
-      ) qcq ON qcq.invoiceId = inv.id
       WHERE ${where.join(' AND ')}
       ORDER BY inv.invoice_date DESC, inv.created_at DESC
       `,
       params
     );
+    await fillInvoiceQcQty(pool, rows);
 
     let out = (Array.isArray(rows) ? rows : [])
       .map((r) => {
@@ -4009,7 +4066,7 @@ app.get('/api/queues/payment', async (req, res) => {
         s.name AS supplierName,
 	        COALESCE(invq.totalInvoiceQty, 0) AS totalInvoiceQty,
 	        COALESCE(linkq.totalLinkedQty, 0) AS totalLinkedQty,
-	        COALESCE(qcq.totalApprovedQty, 0) AS totalApprovedQty,
+	        0 AS totalApprovedQty,
 	        COALESCE(adj.adjustedAmount, 0) AS adjustedAmount,
 	        COALESCE(recq.actualReceiptAmount, 0) AS actualReceiptAmount
 	      FROM invoices inv
@@ -4029,23 +4086,6 @@ app.get('/api/queues/payment', async (req, res) => {
         LEFT JOIN grn_invoice_item_links gil ON gil.invoice_item_id = ii.id
         GROUP BY ii.invoice_id
       ) linkq ON linkq.invoiceId = inv.id
-      LEFT JOIN (
-        SELECT
-          ii.invoice_id AS invoiceId,
-          SUM(LEAST(COALESCE(ii.quantity, 0), COALESCE(qct.approvedQty, 0))) AS totalApprovedQty
-        FROM invoice_items ii
-        INNER JOIN invoices inv2 ON inv2.id = ii.invoice_id
-        LEFT JOIN (
-          SELECT
-            g.po_id AS poId,
-            qc.item_id AS itemId,
-            SUM(COALESCE(qc.accepted_qty, 0)) AS approvedQty
-          FROM grns g
-          INNER JOIN qc_records qc ON qc.grn_id = g.id
-          GROUP BY g.po_id, qc.item_id
-        ) qct ON qct.poId = inv2.po_id AND qct.itemId = ii.item_id
-        GROUP BY ii.invoice_id
-      ) qcq ON qcq.invoiceId = inv.id
 	      LEFT JOIN (
 	        SELECT invoice_id AS invoiceId, SUM(adjusted_amount) AS adjustedAmount
 	        FROM po_advance_invoice_adjustments
@@ -4065,6 +4105,7 @@ app.get('/api/queues/payment', async (req, res) => {
       `,
       params
     );
+    await fillInvoiceQcQty(pool, rows);
 
 	    let out = (Array.isArray(rows) ? rows : [])
 	      .map((r) => {
@@ -4312,7 +4353,7 @@ app.get('/api/queues/excess-paid-invoices', async (req, res) => {
         s.name AS supplierName,
         COALESCE(invq.totalInvoiceQty, 0) AS totalInvoiceQty,
         COALESCE(linkq.totalLinkedQty, 0) AS totalLinkedQty,
-        COALESCE(qcq.totalApprovedQty, 0) AS totalApprovedQty,
+        0 AS totalApprovedQty,
         COALESCE(adj.adjustedAmount, 0) AS adjustedAmount,
         COALESCE(recq.actualReceiptAmount, 0) AS actualReceiptAmount
       FROM invoices inv
@@ -4333,23 +4374,6 @@ app.get('/api/queues/excess-paid-invoices', async (req, res) => {
         GROUP BY ii.invoice_id
       ) linkq ON linkq.invoiceId = inv.id
       LEFT JOIN (
-        SELECT
-          ii.invoice_id AS invoiceId,
-          SUM(LEAST(COALESCE(ii.quantity, 0), COALESCE(qct.approvedQty, 0))) AS totalApprovedQty
-        FROM invoice_items ii
-        INNER JOIN invoices inv2 ON inv2.id = ii.invoice_id
-        LEFT JOIN (
-          SELECT
-            g.po_id AS poId,
-            qc.item_id AS itemId,
-            SUM(COALESCE(qc.accepted_qty, 0)) AS approvedQty
-          FROM grns g
-          INNER JOIN qc_records qc ON qc.grn_id = g.id
-          GROUP BY g.po_id, qc.item_id
-        ) qct ON qct.poId = inv2.po_id AND qct.itemId = ii.item_id
-        GROUP BY ii.invoice_id
-      ) qcq ON qcq.invoiceId = inv.id
-      LEFT JOIN (
         SELECT invoice_id AS invoiceId, SUM(adjusted_amount) AS adjustedAmount
         FROM po_advance_invoice_adjustments
         WHERE receipt_type = 'ADVANCE_ADJUSTMENT'
@@ -4366,6 +4390,7 @@ app.get('/api/queues/excess-paid-invoices', async (req, res) => {
       `,
       params
     );
+    await fillInvoiceQcQty(pool, rows);
 
     let out = (Array.isArray(rows) ? rows : [])
       .map((r) => {
@@ -4448,7 +4473,7 @@ app.get('/api/queues/excess-paid-invoices', async (req, res) => {
 		        s.name AS supplierName,
 			        COALESCE(invq.totalInvoiceQty, 0) AS totalInvoiceQty,
 			        COALESCE(linkq.totalLinkedQty, 0) AS totalLinkedQty,
-			        COALESCE(qcq.totalApprovedQty, 0) AS totalApprovedQty,
+			        0 AS totalApprovedQty,
 			        COALESCE(adj.adjustedAmount, 0) AS adjustedAmount,
 			        COALESCE(recq.actualReceiptAmount, 0) AS actualReceiptAmount
 			      FROM invoices inv
@@ -4466,23 +4491,6 @@ app.get('/api/queues/excess-paid-invoices', async (req, res) => {
 	        LEFT JOIN grn_invoice_item_links gil ON gil.invoice_item_id = ii.id
 	        GROUP BY ii.invoice_id
 	      ) linkq ON linkq.invoiceId = inv.id
-	      LEFT JOIN (
-	        SELECT
-	          ii.invoice_id AS invoiceId,
-	          SUM(LEAST(COALESCE(ii.quantity, 0), COALESCE(qct.approvedQty, 0))) AS totalApprovedQty
-	        FROM invoice_items ii
-	        INNER JOIN invoices inv2 ON inv2.id = ii.invoice_id
-	        LEFT JOIN (
-	          SELECT
-	            g.po_id AS poId,
-	            qc.item_id AS itemId,
-	            SUM(COALESCE(qc.accepted_qty, 0)) AS approvedQty
-	          FROM grns g
-	          INNER JOIN qc_records qc ON qc.grn_id = g.id
-	          GROUP BY g.po_id, qc.item_id
-	        ) qct ON qct.poId = inv2.po_id AND qct.itemId = ii.item_id
-	        GROUP BY ii.invoice_id
-		      ) qcq ON qcq.invoiceId = inv.id
 		      LEFT JOIN (
 		        SELECT invoice_id AS invoiceId, SUM(adjusted_amount) AS adjustedAmount
 		        FROM po_advance_invoice_adjustments
@@ -4501,6 +4509,7 @@ app.get('/api/queues/excess-paid-invoices', async (req, res) => {
 		      `,
 		      [invoiceId]
 		    );
+		    await fillInvoiceQcQty(pool, rows);
 
     const r = Array.isArray(rows) ? rows[0] : null;
     if (!r) return res.status(404).json({ error: 'Invoice not found' });
@@ -6261,8 +6270,8 @@ app.get('/api/operations/invoices', async (req, res) => {
         f.name AS firmName,
         po.supplier_id AS supplierId,
         s.name AS supplierName,
-        COALESCE(qtyq.grnQty, 0) AS grnQty,
-        COALESCE(qtyq.approvedQty, 0) AS approvedQty,
+        0 AS grnQty,
+        0 AS approvedQty,
         COALESCE(adjq.adjustedAmount, 0) AS adjustedAmount,
         COALESCE(recq.actualReceiptAmount, 0) AS actualReceiptAmount
       FROM invoices inv
@@ -6270,27 +6279,6 @@ app.get('/api/operations/invoices', async (req, res) => {
       LEFT JOIN purchase_requisitions pr ON pr.id = po.pr_id
       LEFT JOIN firms f ON f.id = po.firm_id
       LEFT JOIN suppliers s ON s.id = po.supplier_id
-      LEFT JOIN (
-        SELECT
-          ii.invoice_id AS invoiceId,
-          SUM(LEAST(COALESCE(ii.quantity, 0), COALESCE(grnt.receivedQty, 0))) AS grnQty,
-          SUM(LEAST(COALESCE(ii.quantity, 0), COALESCE(qct.approvedQty, 0))) AS approvedQty
-        FROM invoice_items ii
-        INNER JOIN invoices inv2 ON inv2.id = ii.invoice_id
-        LEFT JOIN (
-          SELECT g.po_id AS poId, gi.item_id AS itemId, SUM(COALESCE(gi.received_qty, 0)) AS receivedQty
-          FROM grns g
-          INNER JOIN grn_items gi ON gi.grn_id = g.id
-          GROUP BY g.po_id, gi.item_id
-        ) grnt ON grnt.poId = inv2.po_id AND grnt.itemId = ii.item_id
-        LEFT JOIN (
-          SELECT g.po_id AS poId, qc.item_id AS itemId, SUM(COALESCE(qc.accepted_qty, 0)) AS approvedQty
-          FROM grns g
-          INNER JOIN qc_records qc ON qc.grn_id = g.id
-          GROUP BY g.po_id, qc.item_id
-        ) qct ON qct.poId = inv2.po_id AND qct.itemId = ii.item_id
-        GROUP BY ii.invoice_id
-      ) qtyq ON qtyq.invoiceId = inv.id
       LEFT JOIN (
         SELECT invoice_id AS invoiceId, SUM(adjusted_amount) AS adjustedAmount
         FROM po_advance_invoice_adjustments
@@ -6310,6 +6298,7 @@ app.get('/api/operations/invoices', async (req, res) => {
       `,
       params
     );
+    await fillInvoiceQcQty(pool, rows, { approvedKey: 'approvedQty', grnKey: 'grnQty' });
 
     let out = (Array.isArray(rows) ? rows : []).map((r) => ({
       invoiceId: String(r.invoiceId ?? ''),

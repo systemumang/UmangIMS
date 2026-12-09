@@ -205,6 +205,21 @@ export default function App() {
 
   const [inFlightCount, setInFlightCount] = useState(0);  const [writeFlowActive, setWriteFlowActive] = useState(false);
   const [countsRefreshTick, setCountsRefreshTick] = useState(0);
+  // Sidebar counts make ~30 API calls.  Refreshing them on every screen change
+  // overloaded the server, so refresh at most once a minute on navigation,
+  // plus every 2 minutes in the background and after any save (countsRefreshTick).
+  const [countsViewTick, setCountsViewTick] = useState(0);
+  const lastCountsViewRefreshRef = useRef(0);
+  useEffect(() => {
+    const now = Date.now();
+    if (now - lastCountsViewRefreshRef.current < 60_000) return;
+    lastCountsViewRefreshRef.current = now;
+    setCountsViewTick((x) => x + 1);
+  }, [view]);
+  useEffect(() => {
+    const timer = window.setInterval(() => setCountsRefreshTick((x) => x + 1), 120_000);
+    return () => window.clearInterval(timer);
+  }, []);
   const inFlightRef = useRef(0);
   const mountedRef = useRef(true);
   const hideTimerRef = useRef<number | null>(null);
@@ -271,54 +286,54 @@ export default function App() {
 	    if (!currentUser) return;
 	    const ac = new AbortController();
 	    Promise.all([
-	      fetchQueueApprovePr(undefined, ac.signal).then((r) => ['queueApprovePr', r.length] as const),
-	      fetchQueueCreatePo(undefined, ac.signal).then((r) => ['queueCreatePo', r.length] as const),
-        fetchOperationsPos({ status: 'Draft' }, ac.signal).then((r) => ['queueDraftPo', r.length] as const),
-	      fetchQueueCheckPo(undefined, ac.signal).then((r) => ['queueCheckPo', r.length] as const),
-      fetchQueueSendPo(undefined, ac.signal).then((r) => ['queueSendPo', r.length] as const),
-      fetchQueueCreateGrn({ poType: 'Goods' }, ac.signal).then((r) => ['queueCreateGrn', r.length] as const),
-	      fetchQueueCreateGrn({ poType: 'Services' }, ac.signal).then((r) => ['queueCreateSrn', r.length] as const),
-		      fetchQueueQc(undefined, ac.signal).then((r) => ['queueCheckQuality', r.length] as const),
-		      fetchQueueEnterInvoice(undefined, ac.signal).then((r) => ['queueEnterInvoice', r.length] as const),
-          fetchQueueEnterCreditVoucher(undefined, ac.signal).then((r) => ['queueEnterCreditVoucher', r.length] as const),
-		      fetchQueueApproveInvoice(undefined, ac.signal).then((r) => ['queueApproveInvoice', r.length] as const),
-          fetchQueueApproveCreditVoucher(undefined, ac.signal).then((r) => ['queueApproveCreditVoucher', r.length] as const),
-		      fetchQueueTallyEntry(undefined, ac.signal).then((r) => ['queueTallyEntry', r.length] as const),
-	      fetchQueueLinkInvoiceGrn(undefined, ac.signal).then((r) => ['queueLinkInvoiceGrn', r.length] as const),
-	      fetchQueuePayment(undefined, ac.signal).then((r) => ['queuePayment', r.length] as const),
-          fetchQueueCreditVoucherPayment(undefined, ac.signal).then((r) => ['queueCreditVoucherPayment', r.length] as const),
+	      fetchQueueApprovePr(undefined, ac.signal).then((r) => ['queueApprovePr', r.length] as const).catch(() => null),
+	      fetchQueueCreatePo(undefined, ac.signal).then((r) => ['queueCreatePo', r.length] as const).catch(() => null),
+        fetchOperationsPos({ status: 'Draft' }, ac.signal).then((r) => ['queueDraftPo', r.length] as const).catch(() => null),
+	      fetchQueueCheckPo(undefined, ac.signal).then((r) => ['queueCheckPo', r.length] as const).catch(() => null),
+      fetchQueueSendPo(undefined, ac.signal).then((r) => ['queueSendPo', r.length] as const).catch(() => null),
+      fetchQueueCreateGrn({ poType: 'Goods' }, ac.signal).then((r) => ['queueCreateGrn', r.length] as const).catch(() => null),
+	      fetchQueueCreateGrn({ poType: 'Services' }, ac.signal).then((r) => ['queueCreateSrn', r.length] as const).catch(() => null),
+		      fetchQueueQc(undefined, ac.signal).then((r) => ['queueCheckQuality', r.length] as const).catch(() => null),
+		      fetchQueueEnterInvoice(undefined, ac.signal).then((r) => ['queueEnterInvoice', r.length] as const).catch(() => null),
+          fetchQueueEnterCreditVoucher(undefined, ac.signal).then((r) => ['queueEnterCreditVoucher', r.length] as const).catch(() => null),
+		      fetchQueueApproveInvoice(undefined, ac.signal).then((r) => ['queueApproveInvoice', r.length] as const).catch(() => null),
+          fetchQueueApproveCreditVoucher(undefined, ac.signal).then((r) => ['queueApproveCreditVoucher', r.length] as const).catch(() => null),
+		      fetchQueueTallyEntry(undefined, ac.signal).then((r) => ['queueTallyEntry', r.length] as const).catch(() => null),
+	      fetchQueueLinkInvoiceGrn(undefined, ac.signal).then((r) => ['queueLinkInvoiceGrn', r.length] as const).catch(() => null),
+	      fetchQueuePayment(undefined, ac.signal).then((r) => ['queuePayment', r.length] as const).catch(() => null),
+          fetchQueueCreditVoucherPayment(undefined, ac.signal).then((r) => ['queueCreditVoucherPayment', r.length] as const).catch(() => null),
 	    ])
       .then((pairs) => {
         const next: Partial<Record<PendingQueueKey, number>> = {};
-        for (const [k, v] of pairs) next[k] = v;
-        setPendingQueueCounts(next);
+        for (const pair of pairs) if (pair) next[pair[0]] = pair[1];
+        setPendingQueueCounts((prev) => ({ ...prev, ...next }));
       })
       .catch(() => {});
     return () => ac.abort();
-	  }, [currentUser, view, countsRefreshTick]);
+	  }, [currentUser, countsViewTick, countsRefreshTick]);
 
 	  useEffect(() => {
 	    if (!currentUser) return;
 	    const ac = new AbortController();
 		    Promise.all([
-	      fetchOperationsPrs(undefined, ac.signal).then((r) => ['prs', r.length] as const),
-		      fetchOperationsPos(undefined, ac.signal).then((r) => ['pos', r.length] as const),
-          fetchPendingSupplierAdvances(undefined, ac.signal).then((r) => ['supplierAdvances', r.length] as const),
-		      fetchOperationsAdvances(undefined, ac.signal).then((r) => ['pendingAdjustments', r.length] as const),
-	      fetchOperationsGrns(undefined, ac.signal).then((r) => ['grns', r.length] as const),
-	      fetchOperationsInvoices(undefined, ac.signal).then((r) => ['invoices', r.length] as const),
-        fetchQueueExcessPaidInvoices(undefined, ac.signal).then((r) => ['excessPaidInvoices', r.length] as const),
-	      fetchOperationsCreditVouchers(undefined, ac.signal).then((r) => ['creditVouchers', r.length] as const),
-	      fetchOperationsPayments(undefined, ac.signal).then((r) => ['payments', r.length] as const),
+	      fetchOperationsPrs(undefined, ac.signal).then((r) => ['prs', r.length] as const).catch(() => null),
+		      fetchOperationsPos(undefined, ac.signal).then((r) => ['pos', r.length] as const).catch(() => null),
+          fetchPendingSupplierAdvances(undefined, ac.signal).then((r) => ['supplierAdvances', r.length] as const).catch(() => null),
+		      fetchOperationsAdvances(undefined, ac.signal).then((r) => ['pendingAdjustments', r.length] as const).catch(() => null),
+	      fetchOperationsGrns(undefined, ac.signal).then((r) => ['grns', r.length] as const).catch(() => null),
+	      fetchOperationsInvoices(undefined, ac.signal).then((r) => ['invoices', r.length] as const).catch(() => null),
+        fetchQueueExcessPaidInvoices(undefined, ac.signal).then((r) => ['excessPaidInvoices', r.length] as const).catch(() => null),
+	      fetchOperationsCreditVouchers(undefined, ac.signal).then((r) => ['creditVouchers', r.length] as const).catch(() => null),
+	      fetchOperationsPayments(undefined, ac.signal).then((r) => ['payments', r.length] as const).catch(() => null),
     ])
       .then((pairs) => {
 	        const next: Partial<Record<PurchaseMastersTab, number>> = {};
-        for (const [k, v] of pairs) next[k] = v;
-        setPurchaseMastersCounts(next);
+        for (const pair of pairs) if (pair) next[pair[0]] = pair[1];
+        setPurchaseMastersCounts((prev) => ({ ...prev, ...next }));
       })
       .catch(() => {});
     return () => ac.abort();
-	  }, [currentUser, view, countsRefreshTick]);
+	  }, [currentUser, countsViewTick, countsRefreshTick]);
 
       useEffect(() => {
         if (!currentUser) return;
@@ -338,7 +353,7 @@ export default function App() {
             });
           })
           .catch(() => {});
-      }, [currentUser, view, countsRefreshTick]);
+      }, [currentUser, countsViewTick, countsRefreshTick]);
 
 		  useEffect(() => {
 		    if (!currentUser) return;
@@ -389,7 +404,7 @@ export default function App() {
       })
       .catch(() => {});
     return () => ac.abort();
-  }, [currentUser, view, countsRefreshTick]);
+  }, [currentUser, countsViewTick, countsRefreshTick]);
 
 				  const topBar = useMemo(() => {
 				    if (view === 'dashboard') return { title: 'Dashboard', showSearch: false };
