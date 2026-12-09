@@ -64,6 +64,43 @@ app.use('/api', (_req, res, next) => {
   next();
 });
 
+// Item photos saved as base64 data URIs make the item list several MB.  List
+// endpoints send a small URL instead; the image is served on demand below.
+const ITEM_PHOTO_URL_RE = /^\/api\/masters\/items\/([^/?#]+)\/photos\/([1-5])(?:\?.*)?$/;
+function itemPhotoForList(itemId, slot, value) {
+  if (value == null) return value;
+  const str = String(value);
+  if (!str.startsWith('data:')) return value;
+  const version = crypto.createHash('md5').update(str).digest('hex').slice(0, 10);
+  return `/api/masters/items/${encodeURIComponent(String(itemId ?? ''))}/photos/${slot}?v=${version}`;
+}
+function itemPhotosForList(row, idKey = 'id') {
+  const id = row?.[idKey];
+  for (let n = 1; n <= 5; n += 1) row[`photo${n}`] = itemPhotoForList(id, n, row[`photo${n}`]);
+  return row;
+}
+// When an edited item is saved, the form sends back the photo URLs it received.
+// Swap those back to the stored image data so photos are never lost.
+async function resolveItemPhotoUrls(pool, photos) {
+  const refs = photos.map((v) => {
+    const m = typeof v === 'string' ? ITEM_PHOTO_URL_RE.exec(v) : null;
+    return m ? { id: decodeURIComponent(m[1]), slot: Number(m[2]) } : null;
+  });
+  const ids = Array.from(new Set(refs.filter(Boolean).map((r) => r.id)));
+  if (!ids.length) return photos;
+  const [rows] = await pool.query(
+    'SELECT id, photo_1, photo_2, photo_3, photo_4, photo_5 FROM items WHERE id IN (?)',
+    [ids]
+  );
+  const byId = new Map((Array.isArray(rows) ? rows : []).map((r) => [String(r.id), r]));
+  return photos.map((v, i) => {
+    const ref = refs[i];
+    if (!ref) return v;
+    const stored = byId.get(ref.id)?.[`photo_${ref.slot}`];
+    return stored != null ? String(stored) : null;
+  });
+}
+
 app.use('/uploads', express.static(uploadsDir, { index: false }));
 
 app.get('/api/uploads/:fileName', async (req, res) => {
@@ -13653,6 +13690,32 @@ app.delete('/api/masters/specification-values/:id', async (req, res) => {
 });
 
 // --- Masters: Items ---
+app.get('/api/masters/items/:id/photos/:slot', async (req, res) => {
+  try {
+    const pool = getMysqlPool();
+    if (!pool) return res.status(500).send('Database is not configured.');
+    const id = String(req.params.id ?? '').trim();
+    const slot = Number(req.params.slot);
+    if (!id || !Number.isInteger(slot) || slot < 1 || slot > 5) return res.status(400).send('Invalid photo');
+    const [rows] = await pool.query(`SELECT photo_${slot} AS photo FROM items WHERE id = ? LIMIT 1`, [id]);
+    const photo = Array.isArray(rows) && rows[0]?.photo != null ? String(rows[0].photo) : '';
+    const m = /^data:([^;,]+)?(;base64)?,(.*)$/s.exec(photo);
+    if (!m) {
+      if (photo.startsWith('/') || /^https?:\/\//i.test(photo)) return res.redirect(photo);
+      return res.status(404).send('Photo not found');
+    }
+    const body = m[2] ? Buffer.from(m[3], 'base64') : Buffer.from(decodeURIComponent(m[3]));
+    res.removeHeader('Pragma');
+    res.removeHeader('Expires');
+    // The URL carries a content hash (?v=...), so a changed photo gets a new URL.
+    res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
+    res.type(m[1] || 'application/octet-stream');
+    return res.send(body);
+  } catch (e) {
+    res.status(500).send(e instanceof Error ? e.message : String(e));
+  }
+});
+
 app.get('/api/masters/items', async (_req, res) => {
   try {
     const pool = getMysqlPool();
@@ -13682,7 +13745,7 @@ app.get('/api/masters/items', async (_req, res) => {
       ORDER BY it.item_code
       `
     );
-    res.json({ items: rows });
+    res.json({ items: (Array.isArray(rows) ? rows : []).map((r) => itemPhotosForList(r)) });
   } catch (e) {
     res.status(500).json({ error: e instanceof Error ? e.message : String(e) });
   }
@@ -13696,11 +13759,12 @@ app.post('/api/masters/items', async (req, res) => {
     if (!itemNameId) return res.status(400).json({ error: 'itemNameId is required' });
     const unit = req.body?.unit != null ? String(req.body.unit).trim() : null;
     const description = req.body?.description != null ? String(req.body.description).trim() : null;
-    const photo1 = req.body?.photo1 != null ? String(req.body.photo1).trim() : null;
-    const photo2 = req.body?.photo2 != null ? String(req.body.photo2).trim() : null;
-    const photo3 = req.body?.photo3 != null ? String(req.body.photo3).trim() : null;
-    const photo4 = req.body?.photo4 != null ? String(req.body.photo4).trim() : null;
-    const photo5 = req.body?.photo5 != null ? String(req.body.photo5).trim() : null;
+    let photo1 = req.body?.photo1 != null ? String(req.body.photo1).trim() : null;
+    let photo2 = req.body?.photo2 != null ? String(req.body.photo2).trim() : null;
+    let photo3 = req.body?.photo3 != null ? String(req.body.photo3).trim() : null;
+    let photo4 = req.body?.photo4 != null ? String(req.body.photo4).trim() : null;
+    let photo5 = req.body?.photo5 != null ? String(req.body.photo5).trim() : null;
+    [photo1, photo2, photo3, photo4, photo5] = await resolveItemPhotoUrls(pool, [photo1, photo2, photo3, photo4, photo5]);
     const itemLink = req.body?.itemLink != null ? String(req.body.itemLink).trim() : null;
     const videoLink = req.body?.videoLink != null ? String(req.body.videoLink).trim() : null;
 	    const reorderLevelRaw = req.body?.reorderLevel;
@@ -13794,11 +13858,12 @@ app.put('/api/masters/items/:id', async (req, res) => {
     if (!itemNameId) return res.status(400).json({ error: 'itemNameId is required' });
     const unit = req.body?.unit != null ? String(req.body.unit).trim() : null;
     const description = req.body?.description != null ? String(req.body.description).trim() : null;
-    const photo1 = req.body?.photo1 != null ? String(req.body.photo1).trim() : null;
-    const photo2 = req.body?.photo2 != null ? String(req.body.photo2).trim() : null;
-    const photo3 = req.body?.photo3 != null ? String(req.body.photo3).trim() : null;
-    const photo4 = req.body?.photo4 != null ? String(req.body.photo4).trim() : null;
-    const photo5 = req.body?.photo5 != null ? String(req.body.photo5).trim() : null;
+    let photo1 = req.body?.photo1 != null ? String(req.body.photo1).trim() : null;
+    let photo2 = req.body?.photo2 != null ? String(req.body.photo2).trim() : null;
+    let photo3 = req.body?.photo3 != null ? String(req.body.photo3).trim() : null;
+    let photo4 = req.body?.photo4 != null ? String(req.body.photo4).trim() : null;
+    let photo5 = req.body?.photo5 != null ? String(req.body.photo5).trim() : null;
+    [photo1, photo2, photo3, photo4, photo5] = await resolveItemPhotoUrls(pool, [photo1, photo2, photo3, photo4, photo5]);
     const itemLink = req.body?.itemLink != null ? String(req.body.itemLink).trim() : null;
     const videoLink = req.body?.videoLink != null ? String(req.body.videoLink).trim() : null;
 	    const reorderLevelRaw = req.body?.reorderLevel;
@@ -15504,11 +15569,11 @@ app.get('/api/inventory/sheet', async (req, res) => {
 		          unit: String(r.unit ?? ''),
 			          reorderLevel: num(r.reorderLevel, 0),
 	              openingStock: num(r.openingStock, 0),
-              photo1: r.photo1 != null ? String(r.photo1) : '',
-              photo2: r.photo2 != null ? String(r.photo2) : '',
-              photo3: r.photo3 != null ? String(r.photo3) : '',
-              photo4: r.photo4 != null ? String(r.photo4) : '',
-              photo5: r.photo5 != null ? String(r.photo5) : '',
+              photo1: r.photo1 != null ? String(itemPhotoForList(r.itemId, 1, r.photo1)) : '',
+              photo2: r.photo2 != null ? String(itemPhotoForList(r.itemId, 2, r.photo2)) : '',
+              photo3: r.photo3 != null ? String(itemPhotoForList(r.itemId, 3, r.photo3)) : '',
+              photo4: r.photo4 != null ? String(itemPhotoForList(r.itemId, 4, r.photo4)) : '',
+              photo5: r.photo5 != null ? String(itemPhotoForList(r.itemId, 5, r.photo5)) : '',
               itemLink: r.itemLink != null ? String(r.itemLink) : '',
               videoLink: r.videoLink != null ? String(r.videoLink) : '',
 	        },
