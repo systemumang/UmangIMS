@@ -520,6 +520,7 @@ export async function createDirectPo(input: {
     length?: number;
     breadth?: number;
     pcs?: number;
+    unit?: string;
     remarks?: string;
   }>;
 }) {

@@ -839,6 +839,7 @@ function getMysqlPool() {
 	      await ensureColumn('purchase_order_items', 'dim_breadth', 'DOUBLE NULL');
 	      await ensureColumn('purchase_order_items', 'dim_pcs', 'INT NULL');
 	      await ensureColumn('purchase_order_items', 'dim_unit', 'VARCHAR(8) NULL');
+	      await ensureColumn('purchase_order_items', 'unit_override', 'VARCHAR(64) NULL');
 	      await ensureColumn('purchase_order_items', 'remarks', 'TEXT NULL');
 	      await ensureColumn('purchase_order_items', 'description', 'TEXT NULL');
 	      await ensureColumn('purchase_order_items', 'line_order', 'INT NULL');
@@ -2806,7 +2807,7 @@ app.get('/api/workflow/:id', async (req, res) => {
           poi.po_id AS poId,
           poi.item_id AS itemId,
           iname.name AS item,
-          it.unit AS unit,
+          COALESCE(NULLIF(TRIM(poi.unit_override), ''), it.unit) AS unit,
           it.specifications_json AS specificationsJson,
           poi.quantity AS quantity,
           poi.rate AS rate,
@@ -5214,7 +5215,7 @@ async function fetchPoHeaderAndItems(pool, poId) {
       poi.po_id AS poId,
       poi.item_id AS itemId,
       iname.name AS item,
-      u.name AS unit,
+      COALESCE(NULLIF(TRIM(poi.unit_override), ''), u.name) AS unit,
       it.item_name_id AS itemNameId,
       it.specifications_json AS specificationsJson,
       COALESCE(poi.description, it.description) AS description,
@@ -5532,6 +5533,11 @@ async function resolveDraftPoItemId(pool, row, poType) {
 }
 
 async function replacePoItemsForIssue(pool, poId, items, poType) {
+  const [oldUnitRows] = await pool.query(
+    'SELECT item_id AS itemId, unit_override AS unitOverride FROM purchase_order_items WHERE po_id = ? AND unit_override IS NOT NULL',
+    [poId]
+  );
+  const oldOverrideByItem = new Map((Array.isArray(oldUnitRows) ? oldUnitRows : []).map((r) => [String(r.itemId), r.unitOverride]));
   await pool.query('DELETE FROM purchase_order_items WHERE po_id = ?', [poId]);
   for (const [lineIndex, row] of items.entries()) {
     const itemId = await resolveDraftPoItemId(pool, row, poType);
@@ -5540,16 +5546,19 @@ async function replacePoItemsForIssue(pool, poId, items, poType) {
     const rate = Number(row?.rate ?? 0);
     const discountPercent = row?.discountPercent != null ? Number(row.discountPercent) : null;
     const taxPercent = row?.taxPercent != null ? Number(row.taxPercent) : null;
-    const [[unitRow]] = await pool.query('SELECT unit FROM items WHERE id = ? LIMIT 1', [itemId]);
-    const unitNameForRow = unitRow?.unit != null ? String(unitRow.unit) : null;
-    const areaUnit = normalizeAreaUnitName(unitNameForRow);
-    const dimUnit = baseDimUnitForAreaUnit(areaUnit);
+    const { override: unitOverride, areaUnit, dimUnit } = await resolvePoLineUnit(pool, {
+      itemId,
+      poType,
+      requestedUnit: row?.unit,
+      existingOverride: oldOverrideByItem.get(String(itemId)),
+    });
     const dimLengthInput = row?.length ?? row?.dimLength ?? row?.dim_length;
     const dimBreadthInput = row?.breadth ?? row?.dimBreadth ?? row?.dim_breadth;
     const dimPcsInput = row?.pcs ?? row?.dimPcs ?? row?.dim_pcs;
     const dimLength = dimLengthInput != null && String(dimLengthInput).trim() !== '' ? num(dimLengthInput, NaN) : NaN;
     const dimBreadth = dimBreadthInput != null && String(dimBreadthInput).trim() !== '' ? num(dimBreadthInput, NaN) : NaN;
     const dimPcs = dimPcsInput != null && String(dimPcsInput).trim() !== '' ? num(dimPcsInput, NaN) : 1;
+    const keepDims = keepPoLineDims(areaUnit, poType, dimLength, dimBreadth);
     const quantityRaw = areaUnit ? computeAreaQty(dimLength, dimBreadth, dimPcs) : quantityInput;
     const quantity = round2(quantityRaw);
     if (areaUnit) {
@@ -5567,9 +5576,9 @@ async function replacePoItemsForIssue(pool, poId, items, poType) {
     await pool.query(
       `
       INSERT INTO purchase_order_items
-        (id, po_id, item_id, description, quantity, rate, discount_percent, tax_percent, goods_amount, tax_amount, total_amount, created_by, created_at, updated_at, dim_length, dim_breadth, dim_pcs, dim_unit, remarks, line_order)
+        (id, po_id, item_id, description, quantity, rate, discount_percent, tax_percent, goods_amount, tax_amount, total_amount, created_by, created_at, updated_at, dim_length, dim_breadth, dim_pcs, dim_unit, remarks, line_order, unit_override)
       VALUES
-        (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW(), ?, ?, ?, ?, ?, ?)
+        (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW(), ?, ?, ?, ?, ?, ?, ?)
       `,
       [
         crypto.randomUUID(),
@@ -5584,12 +5593,13 @@ async function replacePoItemsForIssue(pool, poId, items, poType) {
         taxAmount,
         totalAmount,
         'system',
-        areaUnit ? finiteNumberOrNull(round2(dimLength)) : null,
-        areaUnit ? finiteNumberOrNull(round2(dimBreadth)) : null,
-        areaUnit ? finiteNumberOrNull(Math.trunc(dimPcs)) : null,
+        keepDims ? finiteNumberOrNull(round2(dimLength)) : null,
+        keepDims ? finiteNumberOrNull(round2(dimBreadth)) : null,
+        keepDims ? finiteNumberOrNull(Math.trunc(dimPcs)) : null,
         areaUnit ? dimUnit : null,
         validTextOrNull(row?.remarks),
         lineIndex,
+        unitOverride,
       ]
     );
   }
@@ -7603,7 +7613,7 @@ app.get('/api/requests/:id/pos', async (req, res) => {
 	        poi.po_id AS poId,
           poi.item_id AS itemId,
           iname.name AS item,
-          it.unit AS unit,
+          COALESCE(NULLIF(TRIM(poi.unit_override), ''), it.unit) AS unit,
           it.specifications_json AS specificationsJson,
           poi.quantity AS quantity,
           poi.rate AS rate,
@@ -8844,7 +8854,7 @@ app.post('/api/pos/:id/grn', async (req, res) => {
 	          poi.item_id AS itemId,
 	          poi.quantity AS quantity,
           poi.dim_unit AS poDimUnit,
-          it.unit AS unit
+          COALESCE(NULLIF(TRIM(poi.unit_override), ''), it.unit) AS unit
         FROM purchase_order_items poi
         LEFT JOIN items it ON it.id = poi.item_id
         WHERE poi.po_id = ?
@@ -9323,16 +9333,18 @@ app.post('/api/pos/:id/grn', async (req, res) => {
 		      if (!itemId) throw badDirectPoRequest('Each item requires itemId');
 
 		      // Fetch unit for dimension logic
-		      const [[unitRow]] = await directPoConn.query('SELECT unit FROM items WHERE id = ? LIMIT 1', [itemId]);
-		      const unitNameForRow = unitRow?.unit != null ? String(unitRow.unit) : null;
-			      const areaUnit = normalizeAreaUnitName(unitNameForRow);
-		      const dimUnit = baseDimUnitForAreaUnit(areaUnit);
+		      const { override: unitOverride, areaUnit, dimUnit } = await resolvePoLineUnit(directPoConn, {
+		        itemId,
+		        poType,
+		        requestedUnit: row?.unit,
+		      });
 		      const dimLengthInput = row?.length ?? row?.dimLength ?? row?.dim_length;
 		      const dimBreadthInput = row?.breadth ?? row?.dimBreadth ?? row?.dim_breadth;
 		      const dimPcsInput = row?.pcs ?? row?.dimPcs ?? row?.dim_pcs;
 		      const dimLength = dimLengthInput != null && String(dimLengthInput).trim() !== '' ? num(dimLengthInput, NaN) : NaN;
 		      const dimBreadth = dimBreadthInput != null && String(dimBreadthInput).trim() !== '' ? num(dimBreadthInput, NaN) : NaN;
 		      const dimPcs = dimPcsInput != null && String(dimPcsInput).trim() !== '' ? num(dimPcsInput, NaN) : 1;
+		      const keepDims = keepPoLineDims(areaUnit, poType, dimLength, dimBreadth);
 
 		      const quantityRaw = areaUnit ? computeAreaQty(dimLength, dimBreadth, dimPcs) : quantityInput;
 		      const quantity = round2(quantityRaw);
@@ -9413,9 +9425,9 @@ app.post('/api/pos/:id/grn', async (req, res) => {
 		      await directPoConn.query(
 		        `
 		        INSERT INTO purchase_order_items
-		          (id, po_id, item_id, description, quantity, rate, discount_percent, tax_percent, goods_amount, tax_amount, total_amount, created_by, created_at, updated_at, dim_length, dim_breadth, dim_pcs, dim_unit, remarks, line_order)
+		          (id, po_id, item_id, description, quantity, rate, discount_percent, tax_percent, goods_amount, tax_amount, total_amount, created_by, created_at, updated_at, dim_length, dim_breadth, dim_pcs, dim_unit, remarks, line_order, unit_override)
 		        VALUES
-		          (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW(), ?, ?, ?, ?, ?, ?)
+		          (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW(), ?, ?, ?, ?, ?, ?, ?)
 		        `,
 		        [
 		          poItemId,
@@ -9430,12 +9442,13 @@ app.post('/api/pos/:id/grn', async (req, res) => {
 		          taxAmount,
 		          totalAmount,
 		          'system',
-	            areaUnit ? finiteNumberOrNull(round2(dimLength)) : null,
-	            areaUnit ? finiteNumberOrNull(round2(dimBreadth)) : null,
-	            areaUnit ? finiteNumberOrNull(Math.trunc(Number(dimPcs))) : null,
+	            keepDims ? finiteNumberOrNull(round2(dimLength)) : null,
+	            keepDims ? finiteNumberOrNull(round2(dimBreadth)) : null,
+	            keepDims ? finiteNumberOrNull(Math.trunc(Number(dimPcs))) : null,
 	            areaUnit ? dimUnit : null,
               validTextOrNull(row?.remarks),
 	            lineIndex + 1,
+	            unitOverride,
 	          ]
 		      );
 
@@ -9952,15 +9965,24 @@ app.put('/api/pos/:id', async (req, res) => {
         return res.status(400).json({ error: `Invalid Qty or Rate for PO line ${lineIndex + 1}` });
       }
 
-      const [[unitRow]] = await pool.query('SELECT unit FROM items WHERE id = ? LIMIT 1', [itemId]);
-      const areaUnit = normalizeAreaUnitName(unitRow?.unit != null ? String(unitRow.unit) : null);
-      const dimUnit = baseDimUnitForAreaUnit(areaUnit);
+      const linePoItemId = String(row?.poItemId ?? row?.purchaseOrderItemId ?? row?.id ?? '').trim();
+      const [[existingLine]] = await pool.query(
+        'SELECT unit_override AS unitOverride FROM purchase_order_items WHERE po_id = ? AND (id = ? OR item_id = ?) ORDER BY (id = ?) DESC LIMIT 1',
+        [poId, linePoItemId, itemId, linePoItemId]
+      );
+      const { override: unitOverride, areaUnit, dimUnit } = await resolvePoLineUnit(pool, {
+        itemId,
+        poType,
+        requestedUnit: row?.unit,
+        existingOverride: existingLine?.unitOverride ?? null,
+      });
       const dimLengthInput = row?.length ?? row?.dimLength ?? row?.dim_length;
       const dimBreadthInput = row?.breadth ?? row?.dimBreadth ?? row?.dim_breadth;
       const dimPcsInput = row?.pcs ?? row?.dimPcs ?? row?.dim_pcs;
       const dimLength = dimLengthInput != null && String(dimLengthInput).trim() !== '' ? num(dimLengthInput, NaN) : NaN;
       const dimBreadth = dimBreadthInput != null && String(dimBreadthInput).trim() !== '' ? num(dimBreadthInput, NaN) : NaN;
       const dimPcs = dimPcsInput != null && String(dimPcsInput).trim() !== '' ? num(dimPcsInput, NaN) : 1;
+      const keepDims = keepPoLineDims(areaUnit, poType, dimLength, dimBreadth);
 
       const lineCancel = cancelByItemId.get(itemId) || { cancelledQty: 0, reason: '' };
       const cancelledQty = Math.max(0, Math.min(quantity, num(lineCancel.cancelledQty, 0)));
@@ -9981,10 +10003,11 @@ app.put('/api/pos/:id', async (req, res) => {
         goodsAmount,
         taxAmount,
         totalAmount,
-        areaUnit ? finiteNumberOrNull(round2(dimLength)) : null,
-        areaUnit ? finiteNumberOrNull(round2(dimBreadth)) : null,
-        areaUnit ? finiteNumberOrNull(Math.trunc(dimPcs)) : null,
+        keepDims ? finiteNumberOrNull(round2(dimLength)) : null,
+        keepDims ? finiteNumberOrNull(round2(dimBreadth)) : null,
+        keepDims ? finiteNumberOrNull(Math.trunc(dimPcs)) : null,
         areaUnit ? dimUnit : null,
+        unitOverride,
         validTextOrNull(row?.remarks),
         lineIndex,
         updatedBy,
@@ -10010,6 +10033,7 @@ app.put('/api/pos/:id', async (req, res) => {
               dim_breadth = ?,
               dim_pcs = ?,
               dim_unit = ?,
+              unit_override = ?,
               remarks = ?,
               line_order = ?,
               updated_by = ?,
@@ -10037,6 +10061,7 @@ app.put('/api/pos/:id', async (req, res) => {
               dim_breadth = ?,
               dim_pcs = ?,
               dim_unit = ?,
+              unit_override = ?,
               remarks = ?,
               line_order = ?,
               updated_by = ?,
@@ -10059,9 +10084,9 @@ app.put('/api/pos/:id', async (req, res) => {
         await pool.query(
           `
           INSERT INTO purchase_order_items
-            (id, po_id, item_id, description, quantity, rate, discount_percent, tax_percent, cancelled_qty, cancel_reason, goods_amount, tax_amount, total_amount, dim_length, dim_breadth, dim_pcs, dim_unit, remarks, line_order, created_by, created_at, updated_by, updated_at)
+            (id, po_id, item_id, description, quantity, rate, discount_percent, tax_percent, cancelled_qty, cancel_reason, goods_amount, tax_amount, total_amount, dim_length, dim_breadth, dim_pcs, dim_unit, unit_override, remarks, line_order, created_by, created_at, updated_by, updated_at)
           VALUES
-            (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, NOW())
+            (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, NOW())
           `,
           [newPoItemId, poId, ...updateWithItemId, updatedBy]
         );
@@ -10181,7 +10206,7 @@ app.get('/api/pos/:id.pdf', async (req, res) => {
 	        iname.name AS itemName,
 	        it.specifications_json AS specificationsJson,
 	        COALESCE(poi.description, it.description) AS description,
-	        u.name AS unitName,
+	        COALESCE(NULLIF(TRIM(poi.unit_override), ''), u.name) AS unitName,
 	        poi.quantity AS quantity,
 	        poi.rate AS rate,
 	        poi.discount_percent AS discountPercent,
@@ -10277,7 +10302,7 @@ app.get('/api/pos/:id.pdf', async (req, res) => {
 	        remarks: String(r.remarks ?? '').trim(),
 	      };
 	    });
-		    const showDimColumns = items.some((it) => it.areaUnit === 'sqft' || it.areaUnit === 'sqm');
+		    const showDimColumns = items.some((it) => it.areaUnit === 'sqft' || it.areaUnit === 'sqm' || it.dimLength > 0 || it.dimBreadth > 0);
 		    const showDiscColumn = items.some((it) => Number(it.discountPercent ?? 0) > 0);
 	    const showGstColumn = items.some((it) => Number(it.taxPercent ?? 0) > 0);
 	    const showDiscAmountColumn = items.some((it) => Number(it.discountAmount ?? 0) > 0);
@@ -11135,7 +11160,7 @@ app.get('/api/pos/:id/pending-invoice-items', async (req, res) => {
 	        poi.id AS poItemId,
 	        poi.item_id AS itemId,
         iname.name AS item,
-        u.name AS unit,
+        COALESCE(NULLIF(TRIM(poi.unit_override), ''), u.name) AS unit,
         GREATEST(0, COALESCE(poi.quantity, 0) - COALESCE(linkq.linkQty, 0)) AS pendingQty,
         poi.rate AS rate,
         poi.dim_length AS dimLength,
@@ -11193,7 +11218,7 @@ app.get('/api/pos/:id/pending-grn-items', async (req, res) => {
         poi.id AS poItemId,
         poi.item_id AS itemId,
         iname.name AS item,
-        u.name AS unit,
+        COALESCE(NULLIF(TRIM(poi.unit_override), ''), u.name) AS unit,
         GREATEST(0, COALESCE(poi.quantity, 0) - COALESCE(grnq.grnQty, 0)) AS pendingQty,
         poi.rate AS rate,
         poi.dim_length AS dimLength,
@@ -15102,6 +15127,31 @@ function normalizeAreaUnitName(unitName) {
   return null;
 }
 
+// Service PO lines may use a different unit than the item master (per-line
+// override).  When the client does not send a unit, keep the stored override.
+async function resolvePoLineUnit(conn, { itemId, poType, requestedUnit, existingOverride = null }) {
+  const [[unitRow]] = await conn.query('SELECT unit FROM items WHERE id = ? LIMIT 1', [itemId]);
+  const itemUnit = unitRow?.unit != null ? String(unitRow.unit).trim() : '';
+  let override = null;
+  if (poType === 'Services') {
+    if (requestedUnit !== undefined && requestedUnit !== null) {
+      const wanted = String(requestedUnit).trim();
+      override = wanted && wanted.toLowerCase() !== itemUnit.toLowerCase() ? wanted.slice(0, 64) : null;
+    } else if (existingOverride != null && String(existingOverride).trim()) {
+      override = String(existingOverride).trim();
+    }
+  }
+  const areaUnit = normalizeAreaUnitName(override || itemUnit || null);
+  return { override, areaUnit, dimUnit: baseDimUnitForAreaUnit(areaUnit) };
+}
+
+// Area units always keep L x B x PCs; Service lines also keep L / B typed for any unit.
+function keepPoLineDims(areaUnit, poType, dimLength, dimBreadth) {
+  if (areaUnit) return true;
+  if (poType !== 'Services') return false;
+  return (Number.isFinite(dimLength) && dimLength > 0) || (Number.isFinite(dimBreadth) && dimBreadth > 0);
+}
+
 function baseDimUnitForAreaUnit(areaUnit) {
   if (areaUnit === 'sqft') return 'ft';
   if (areaUnit === 'sqm') return 'm';
@@ -16434,7 +16484,7 @@ async function handleCreateInvoice(req, res) {
       SELECT
         poi.item_id AS itemId,
         poi.dim_unit AS poDimUnit,
-        it.unit AS unit
+        COALESCE(NULLIF(TRIM(poi.unit_override), ''), it.unit) AS unit
       FROM purchase_order_items poi
       LEFT JOIN items it ON it.id = poi.item_id
       WHERE poi.po_id = ?
@@ -17226,7 +17276,7 @@ app.put('/api/invoices/:id', async (req, res) => {
       SELECT
         poi.item_id AS itemId,
         poi.dim_unit AS poDimUnit,
-        it.unit AS unit
+        COALESCE(NULLIF(TRIM(poi.unit_override), ''), it.unit) AS unit
       FROM purchase_order_items poi
       LEFT JOIN items it ON it.id = poi.item_id
       WHERE poi.po_id = ?

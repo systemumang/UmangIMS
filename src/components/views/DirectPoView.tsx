@@ -16,6 +16,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 	  fetchStores,
 	  fetchSuppliers,
 	  fetchUsers,
+	  fetchUnits,
 	  type Firm,
 		  type Item,
 	  type ItemName,
@@ -25,6 +26,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 	  type Store,
 	  type Supplier,
 	  type User,
+	  type Unit,
 		} from '@/src/lib/masters';
 		import { sanitizeDecimalInput, sanitizePercentInput } from '@/src/lib/numberInput';
     import { type SupplierAdvanceRow } from '@/src/lib/supplierAdvances';
@@ -104,6 +106,7 @@ export default function DirectPoView({
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [specs, setSpecs] = useState<Specification[]>([]);
+  const [units, setUnits] = useState<Unit[]>([]);
   const [specValueOptions, setSpecValueOptions] = useState<Record<string, SpecificationValue[]>>({});
 
   const [firmId, setFirmId] = useState(() => String(initialSupplierAdvance?.firmId ?? ''));
@@ -136,6 +139,7 @@ export default function DirectPoView({
     fetchProjects(ac.signal).then(setProjects).catch(() => setProjects([]));
     fetchItems(ac.signal).then(setItems).catch(() => setItems([]));
     fetchItemNames(ac.signal).then(setItemNames).catch(() => setItemNames([]));
+    fetchUnits(ac.signal).then(setUnits).catch(() => setUnits([]));
     fetchSuppliers(ac.signal).then(setSuppliers).catch(() => setSuppliers([]));
     fetchUsers(ac.signal).then(setUsers).catch(() => setUsers([]));
     fetchSpecifications(ac.signal).then(setSpecs).catch(() => setSpecs([]));
@@ -356,6 +360,7 @@ export default function DirectPoView({
             length: String(l.length ?? '').trim() ? Number(l.length) : undefined,
             breadth: String(l.breadth ?? '').trim() ? Number(l.breadth) : undefined,
             pcs: String(l.pcs ?? '').trim() ? Number(l.pcs) : undefined,
+            unit: poType === 'Services' ? String(l.unit ?? '').trim() : undefined,
             remarks: String(l.remarks ?? '').trim() || undefined,
 	        }));
 
@@ -895,36 +900,53 @@ export default function DirectPoView({
                           <td className="p-2 border border-outline-variant min-w-[220px]">
                             <input className="w-full bg-surface-container-lowest border border-outline-variant rounded-lg px-2 py-1 text-sm" value={l.description} onChange={(e) => updateLine(idx, { description: e.target.value })} placeholder="Description" />
                           </td>
-                          <td className="p-2 border border-outline-variant text-center text-xs text-on-surface-variant w-24">
-                            {l.unit || '-'}
+                          <td className="p-2 border border-outline-variant text-center w-28">
+                            <select
+                              className="w-full bg-surface-container-lowest border border-outline-variant rounded-lg px-1 py-1 text-xs"
+                              value={l.unit}
+                              onChange={(e) => {
+                                const unit = e.target.value;
+                                const patch: Partial<Line> = { unit };
+                                if (normalizeAreaUnitName(unit)) {
+                                  patch.quantity = String(computeAreaQty(Number(l.length), Number(l.breadth), Number(l.pcs || 1)));
+                                }
+                                updateLine(idx, patch);
+                              }}
+                            >
+                              <option value="">Unit...</option>
+                              {l.unit && !units.some((u) => u.name === l.unit) ? <option value={l.unit}>{l.unit}</option> : null}
+                              {units.map((u) => (
+                                <option key={u.id} value={u.name}>
+                                  {u.name}
+                                </option>
+                              ))}
+                            </select>
                           </td>
                           <td className="p-2 border border-outline-variant text-center w-28">
-                            {isAreaUnit ? (
                               <input
                                 className="w-full bg-surface-container-lowest border border-outline-variant rounded-lg px-2 py-1 text-sm text-right"
                                 value={l.length}
                                 onChange={(e) => {
                                   const val = sanitizeDecimalInput(e.target.value);
+                                  if (!isAreaUnit) return updateLine(idx, { length: val });
                                   const q = computeAreaQty(Number(val), Number(l.breadth), Number(l.pcs || 1));
                                   updateLine(idx, { length: val, quantity: String(q) });
                                 }}
-                                placeholder={dimUnit === 'm' ? 'm' : 'Ft'}
+                                placeholder={isAreaUnit ? (dimUnit === 'm' ? 'm' : 'Ft') : 'Length'}
                               />
-                            ) : '-'}
                           </td>
                           <td className="p-2 border border-outline-variant text-center w-28">
-                            {isAreaUnit ? (
                               <input
                                 className="w-full bg-surface-container-lowest border border-outline-variant rounded-lg px-2 py-1 text-sm text-right"
                                 value={l.breadth}
                                 onChange={(e) => {
                                   const val = sanitizeDecimalInput(e.target.value);
+                                  if (!isAreaUnit) return updateLine(idx, { breadth: val });
                                   const q = computeAreaQty(Number(l.length), Number(val), Number(l.pcs || 1));
                                   updateLine(idx, { breadth: val, quantity: String(q) });
                                 }}
-                                placeholder={dimUnit === 'm' ? 'm' : 'Ft'}
+                                placeholder={isAreaUnit ? (dimUnit === 'm' ? 'm' : 'Ft') : 'Breadth'}
                               />
-                            ) : '-'}
                           </td>
                           <td className="p-2 border border-outline-variant text-center w-24">
                             {isAreaUnit ? (
