@@ -347,7 +347,7 @@ export async function fetchRequest(id: string, signal?: AbortSignal): Promise<Pu
 
 export async function deletePurchaseRequest(prId: string) {
   const res = await fetch(`/api/requests/${encodeURIComponent(prId)}`, { method: 'DELETE' });
-  return requireOk<{ ok: boolean }>(res, 'Failed to delete PR');
+  return requireOk<{ ok: boolean; cancelledRemaining?: boolean }>(res, 'Failed to delete PR');
 }
 
 export async function createPurchaseRequest(input: {

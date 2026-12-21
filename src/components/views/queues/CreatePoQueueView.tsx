@@ -137,8 +137,11 @@ export default function CreatePoQueueView({ onViewPr }: { onViewPr: (prId: strin
     if (!window.confirm(confirmation)) return;
     setDeletingPrId(row.prId);
     try {
-      await deletePurchaseRequest(row.prId);
+      const result = await deletePurchaseRequest(row.prId);
       setRows((current) => current.filter((item) => item.prId !== row.prId));
+      if (result?.cancelledRemaining && !row.hasLinkedItems) {
+        window.alert(`PR ${prLabel} already has a PO with items, so it was closed instead of deleted. The existing PO is kept.`);
+      }
       setExpandedPrId((current) => (current === row.prId ? '' : current));
     } catch (e) {
       window.alert(e instanceof Error ? e.message : String(e));

@@ -2633,8 +2633,13 @@ app.delete('/api/requests/:id', async (req, res) => {
     );
     const [[remainingPo]] = await conn.query('SELECT id FROM purchase_orders WHERE pr_id = ? LIMIT 1', [prId]);
     if (remainingPo) {
-      await conn.rollback();
-      return res.status(409).json({ error: 'A linked PO has dependent records and cannot be removed.' });
+      // A PO made from this PR still has items, a GRN or an invoice (for example its
+      // items were changed while creating the PO, so they don't match the PR's
+      // items).  Never delete that PO: keep it and close the PR's remaining
+      // quantity instead, the same as for PRs with linked PO items above.
+      await conn.query("UPDATE purchase_requisitions SET status='cancelled', updated_at=NOW() WHERE id = ?", [prId]);
+      await conn.commit();
+      return res.json({ ok: true, cancelledRemaining: true });
     }
     await conn.query('DELETE FROM purchase_requisitions WHERE id = ?', [prId]);
     await conn.commit();
