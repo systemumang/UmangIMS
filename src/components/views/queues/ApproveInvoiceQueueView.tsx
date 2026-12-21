@@ -6,6 +6,7 @@ import { formatPoNumber } from '@/src/lib/docNumbers';
 import { formatItemInline } from '@/src/lib/itemLabel';
 import { fetchSpecifications, type Specification } from '@/src/lib/masters';
 import { cn } from '@/src/lib/utils';
+import Pagination from '@/src/components/common/Pagination';
 import { uploadFileToServer } from '@/src/lib/uploads';
 import { ExportCsvButton, LoadingCard, Modal, QueueCard, QueueFiltersBar, useQueueMasters } from './shared';
 
@@ -43,6 +44,20 @@ export default function ApproveInvoiceQueueView({ onViewPr }: { onViewPr: (prId:
   const displayRows = useMemo(() => {
     return rows;
   }, [rows]);
+
+  const pageSize = 25;
+  const [page, setPage] = useState(1);
+  useEffect(() => {
+    setPage(1);
+  }, [filters]);
+  useEffect(() => {
+    const totalPages = Math.max(1, Math.ceil(displayRows.length / pageSize));
+    if (page > totalPages) setPage(totalPages);
+  }, [page, displayRows.length]);
+  const pagedRows = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return displayRows.slice(start, start + pageSize);
+  }, [page, displayRows]);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [active, setActive] = useState<ApproveInvoiceQueueRow | null>(null);
@@ -150,8 +165,8 @@ export default function ApproveInvoiceQueueView({ onViewPr }: { onViewPr: (prId:
                 </tr>
               </thead>
               <tbody>
-                {displayRows.length ? (
-                  displayRows.map((r) => (
+                {pagedRows.length ? (
+                  pagedRows.map((r) => (
                     <tr
                       key={r.invoiceId}
                       className={cn('cursor-pointer hover:bg-surface-container-low transition-colors', selectedRowId === r.invoiceId && 'bg-primary/10')}
@@ -191,6 +206,7 @@ export default function ApproveInvoiceQueueView({ onViewPr }: { onViewPr: (prId:
               </tbody>
             </table>
           </div>
+          <Pagination totalItems={displayRows.length} page={page} pageSize={pageSize} onPageChange={setPage} />
         </QueueCard>
       )}
 
