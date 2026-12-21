@@ -55,6 +55,8 @@ export default function ApproveInvoiceQueueView({ onViewPr }: { onViewPr: (prId:
   const [signedBillUrl, setSignedBillUrl] = useState('');
   const [signedBillFileName, setSignedBillFileName] = useState('');
   const [uploadingSignedBill, setUploadingSignedBill] = useState(false);
+  // Old POs (dated before the signed-bill rule started) don't need a signed bill.
+  const signedBillRequired = active?.signedBillRequired !== false;
 
   const specNameById = useMemo(() => Object.fromEntries(specs.map((s) => [s.id, s.name])), [specs]);
 
@@ -205,7 +207,7 @@ export default function ApproveInvoiceQueueView({ onViewPr }: { onViewPr: (prId:
             <button
               type="button"
               className="btn-primary btn-sm"
-              disabled={saving || uploadingSignedBill || !active || !approvedBy.trim() || !approveDate || !signedBillUrl}
+              disabled={saving || uploadingSignedBill || !active || !approvedBy.trim() || !approveDate || (signedBillRequired && !signedBillUrl)}
               onClick={() => {
                 if (!active) return;
                 setSaving(true);
@@ -252,7 +254,7 @@ export default function ApproveInvoiceQueueView({ onViewPr }: { onViewPr: (prId:
 	          </label>
 	        </div>
           <label className="space-y-1">
-            <div className="text-[11px] font-bold text-on-surface-variant uppercase tracking-widest">Upload Signed Bill <span className="text-error">*</span></div>
+            <div className="text-[11px] font-bold text-on-surface-variant uppercase tracking-widest">Upload Signed Bill {signedBillRequired ? <span className="text-error">*</span> : <span className="normal-case tracking-normal font-normal">(optional — old PO)</span>}</div>
             <div className="flex items-center gap-2 min-w-0">
               <label className="btn btn-sm cursor-pointer select-none whitespace-nowrap" htmlFor="signed-bill-upload">
                 {uploadingSignedBill ? 'Uploading...' : 'Choose File'}

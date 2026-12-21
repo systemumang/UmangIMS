@@ -257,6 +257,8 @@ export async function fetchQueueLinkInvoiceGrn(filters?: QueueFilters, signal?: 
 }
 
 export type ApproveInvoiceQueueRow = {
+  poDate?: string;
+  signedBillRequired?: boolean;
   invoiceId: string;
   invoiceNo: string;
   invoiceDate: string;

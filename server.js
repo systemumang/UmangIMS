@@ -3825,6 +3825,14 @@ app.get('/api/queues/link-invoice-grn', async (req, res) => {
     res.status(500).json({ error: e instanceof Error ? e.message : String(e) });
   }
 });
+// Signed bill upload is mandatory only for POs dated on/after this date.
+// Older POs (created before the rule started) can be approved without one.
+const SIGNED_BILL_REQUIRED_FROM = String(process.env.SIGNED_BILL_REQUIRED_FROM || '2026-12-21').trim();
+function signedBillRequiredForPoDate(poDate) {
+  const d = toIsoDate(poDate);
+  return !d || d >= SIGNED_BILL_REQUIRED_FROM;
+}
+
 app.get('/api/queues/approve-invoice', async (req, res) => {
   try {
     const pool = getMysqlPool();
@@ -3873,6 +3881,7 @@ app.get('/api/queues/approve-invoice', async (req, res) => {
         inv.approved_at AS approvedAt,
         po.id AS poId,
         po.po_number AS poNumber,
+        DATE(COALESCE(po.order_date, po.created_at)) AS poDate,
         pr.id AS prId,
         pr.pr_number AS prNumber,
         po.firm_id AS firmId,
@@ -3897,6 +3906,8 @@ app.get('/api/queues/approve-invoice', async (req, res) => {
       invoiceDate: toIsoDate(r.invoiceDate) || '',
       poId: String(r.poId ?? ''),
       poNumber: String(r.poNumber ?? r.poId ?? ''),
+      poDate: toIsoDate(r.poDate) || '',
+      signedBillRequired: signedBillRequiredForPoDate(r.poDate),
       prId: String(r.prId ?? ''),
       prNumber: String(r.prNumber ?? r.prId ?? ''),
       firmId: String(r.firmId ?? ''),
@@ -17840,7 +17851,19 @@ app.put('/api/invoices/:id/approve-entry', async (req, res) => {
     const signedBillUrl = String(req.body?.signedBillUrl ?? '').trim();
     if (!approvedBy) return res.status(400).json({ error: 'approvedBy is required' });
     if (!approveDate) return res.status(400).json({ error: 'approveDate is required' });
-    if (!signedBillUrl) return res.status(400).json({ error: 'A signed bill upload is required before approval' });
+    if (!signedBillUrl) {
+      const [[poRow]] = await pool.query(
+        `SELECT DATE(COALESCE(po.order_date, po.created_at)) AS poDate
+           FROM invoices inv
+           LEFT JOIN purchase_orders po ON po.id = inv.po_id
+          WHERE inv.id = ?
+          LIMIT 1`,
+        [invoiceId]
+      );
+      if (signedBillRequiredForPoDate(poRow?.poDate)) {
+        return res.status(400).json({ error: 'A signed bill upload is required before approval' });
+      }
+    }
 
     // A deployed app can receive new code before the SQL migration is run. Ensure this
     // required approval field exists so an uploaded signed bill can still be approved.
@@ -17861,7 +17884,7 @@ app.put('/api/invoices/:id/approve-entry', async (req, res) => {
       `UPDATE invoices
        SET approved_by=?, approved_at=?, signed_bill_url=?, status='approved', updated_by=?, updated_at=NOW()
        WHERE id=?`,
-      [approvedBy, approveDate, signedBillUrl, approvedBy, invoiceId]
+      [approvedBy, approveDate, signedBillUrl || null, approvedBy, invoiceId]
     );
     res.json({ ok: true });
   } catch (e) {
