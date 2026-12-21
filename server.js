@@ -16743,14 +16743,14 @@ async function handleCreateCreditVoucher(req, res) {
     const [[recvMeta]] = await pool.query(
       `
       SELECT
-        COALESCE(SUM(poi.quantity), 0) AS poQty,
-        COALESCE(SUM(gi.received_qty), 0) AS grnQty
-      FROM purchase_order_items poi
-      LEFT JOIN grns g ON g.po_id = poi.po_id
-      LEFT JOIN grn_items gi ON gi.grn_id = g.id AND gi.item_id = poi.item_id
-      WHERE poi.po_id = ?
+        (SELECT COALESCE(SUM(poi.quantity), 0) FROM purchase_order_items poi WHERE poi.po_id = ?) AS poQty,
+        (SELECT COALESCE(SUM(gi.received_qty), 0)
+           FROM grns g
+           INNER JOIN grn_items gi ON gi.grn_id = g.id
+          WHERE g.po_id = ?
+            AND gi.item_id IN (SELECT item_id FROM purchase_order_items WHERE po_id = ?)) AS grnQty
       `,
-      [poId]
+      [poId, poId, poId]
     );
     const poQty = Number(recvMeta?.poQty ?? 0);
     const grnQty = Number(recvMeta?.grnQty ?? 0);
@@ -16759,9 +16759,14 @@ async function handleCreateCreditVoucher(req, res) {
     }
 
     const [poItems] = await pool.query('SELECT item_id AS itemId, quantity AS poQty FROM purchase_order_items WHERE po_id = ?', [poId]);
-    const poQtyByItemId = new Map(
-      (Array.isArray(poItems) ? poItems : []).map((r) => [String(r.itemId ?? '').trim(), Number(r.poQty ?? 0)])
-    );
+    // A PO can list the same item on several lines (e.g. different sizes), so
+    // compare totals per item rather than keeping only one line's quantity.
+    const poQtyByItemId = new Map();
+    for (const r of Array.isArray(poItems) ? poItems : []) {
+      const key = String(r.itemId ?? '').trim();
+      if (!key) continue;
+      poQtyByItemId.set(key, (poQtyByItemId.get(key) ?? 0) + Number(r.poQty ?? 0));
+    }
 
     const normalizedItems = items
       .map((it) => ({
@@ -16772,10 +16777,15 @@ async function handleCreateCreditVoucher(req, res) {
       .filter((it) => it.itemId && it.quantity > 0);
     if (!normalizedItems.length) return res.status(400).json({ error: 'No valid credit voucher items' });
 
+    const cvQtyByItemId = new Map();
     for (const it of normalizedItems) {
-      const maxQty = poQtyByItemId.get(it.itemId);
-      if (maxQty == null) return res.status(400).json({ error: 'Credit voucher item must belong to the PO.' });
-      if (it.quantity - maxQty > 1e-9) return res.status(400).json({ error: 'Credit voucher quantity cannot exceed PO quantity.' });
+      if (!poQtyByItemId.has(it.itemId)) return res.status(400).json({ error: 'Credit voucher item must belong to the PO.' });
+      cvQtyByItemId.set(it.itemId, (cvQtyByItemId.get(it.itemId) ?? 0) + it.quantity);
+    }
+    for (const [itemId, cvQty] of cvQtyByItemId) {
+      if (cvQty - (poQtyByItemId.get(itemId) ?? 0) > 1e-6) {
+        return res.status(400).json({ error: 'Credit voucher quantity cannot exceed PO quantity.' });
+      }
     }
 
     const totalAmount = normalizedItems.reduce((sum, it) => sum + it.quantity * it.rate, 0);
