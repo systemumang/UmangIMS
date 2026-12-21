@@ -3036,7 +3036,7 @@ app.get('/api/queues/create-po', async (req, res) => {
         pr.created_at AS requisitionDate,
 	        pr.remarks AS remarks,
 	        GROUP_CONCAT(DISTINCT p.name ORDER BY p.name SEPARATOR ', ') AS priority,
-	        COUNT(DISTINCT po.id) AS poCount,
+	        (SELECT COUNT(*) FROM purchase_orders pc WHERE pc.pr_id = pr.id) AS poCount,
         EXISTS (
           SELECT 1
           FROM purchase_requisition_items linked_pri
@@ -3059,7 +3059,6 @@ app.get('/api/queues/create-po', async (req, res) => {
 	      LEFT JOIN priorities p ON p.id = pri.priority_id
       LEFT JOIN firms f ON f.id = pr.firm_id
       LEFT JOIN projects proj ON proj.id = pr.project_id
-      LEFT JOIN purchase_orders po ON po.pr_id = pr.id
       LEFT JOIN (
         SELECT
           po2.pr_id AS prId,
