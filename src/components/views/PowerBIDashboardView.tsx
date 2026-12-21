@@ -264,8 +264,12 @@ export default function PowerBIDashboardView({
 
   const renderDailyCards = (cards: DailySectionCard[], source: Record<string, number>) => (
     <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5 gap-1.5">
+      {cards.every((card) => !Number((card.key in source ? source[card.key] : dailyCounts[card.key]) ?? 0)) ? (
+        <div className="col-span-full text-[11px] text-on-surface-variant">No activity on this date.</div>
+      ) : null}
       {cards.map((card) => {
         const value = Number((card.key in source ? source[card.key] : dailyCounts[card.key]) ?? 0);
+        if (!value) return null;
         return (
           <div
             key={card.key}
@@ -432,9 +436,13 @@ export default function PowerBIDashboardView({
           {pendingError ? <div className="text-xs text-error">Failed to load: {pendingError}</div> : null}
           {!pendingError ? (
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5 gap-1.5">
+              {!pendingLoading && pendingTotal === 0 ? (
+                <div className="col-span-full text-[11px] text-on-surface-variant">No pending tasks.</div>
+              ) : null}
               {pendingQueueItems.map((item) => {
                 const Icon = pendingIconByKey[item.key] ?? ClipboardList;
                 const count = pendingCounts[item.key] ?? 0;
+                if (!count) return null;
                 return (
                   <button
                     key={item.key}
