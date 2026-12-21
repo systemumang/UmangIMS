@@ -150,7 +150,7 @@ export default function PowerBIDashboardView({
     setPendingLoading(true);
     setPendingError(null);
 
-    Promise.all([
+    const loadIndividually = () => Promise.all([
       fetchQueueApprovePr(undefined, ac.signal).then((rows) => ['queueApprovePr', rows.length] as const),
       fetchQueueCreatePo(undefined, ac.signal).then((rows) => ['queueCreatePo', rows.length] as const),
       fetchQueueCheckPo(undefined, ac.signal).then((rows) => ['queueCheckPo', rows.length] as const),
@@ -165,11 +165,26 @@ export default function PowerBIDashboardView({
       fetchQueueLinkInvoiceGrn(undefined, ac.signal).then((rows) => ['queueLinkInvoiceGrn', rows.length] as const),
       fetchQueuePayment(undefined, ac.signal).then((rows) => ['queuePayment', rows.length] as const),
       fetchQueueCreditVoucherPayment(undefined, ac.signal).then((rows) => ['queueCreditVoucherPayment', rows.length] as const),
-    ])
-      .then((pairs) => {
+    ]).then((pairs) => {
+      const next = {} as Record<PendingQueueKey, number>;
+      for (const [key, count] of pairs) next[key] = count;
+      return next;
+    });
+
+    // Same cached endpoint as the sidebar (one request instead of 14).
+    fetch('/api/sidebar-counts', { signal: ac.signal })
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`sidebar-counts ${res.status}`);
+        const data = await res.json();
+        if (!data?.queue || typeof data.queue !== 'object') throw new Error('sidebar-counts: no queue data');
+        return data.queue as Record<PendingQueueKey, number>;
+      })
+      .catch((e) => {
+        if (ac.signal.aborted) throw e;
+        return loadIndividually();
+      })
+      .then((next) => {
         if (ac.signal.aborted) return;
-        const next = {} as Record<PendingQueueKey, number>;
-        for (const [key, count] of pairs) next[key] = count;
         setPendingCounts(next);
       })
       .catch((e) => {
@@ -248,14 +263,19 @@ export default function PowerBIDashboardView({
               : 'bg-indigo-50';
 
   const renderDailyCards = (cards: DailySectionCard[], source: Record<string, number>) => (
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5 gap-1.5">
       {cards.map((card) => {
-        const value = card.key in source ? source[card.key] : dailyCounts[card.key];
+        const value = Number((card.key in source ? source[card.key] : dailyCounts[card.key]) ?? 0);
         return (
-          <div key={card.key} className="rounded-md border-2 border-[#111827] overflow-hidden shadow-[0_1px_3px_rgba(0,0,0,0.15)]">
-            <div className={cn('px-4 py-2 text-xs font-bold text-white', card.color)}>{card.label}</div>
-            <div className="px-4 py-3 bg-white">
-              <div className="text-2xl font-extrabold text-on-surface tabular-nums">{Number(value ?? 0)}</div>
+          <div
+            key={card.key}
+            className="flex items-stretch rounded border border-[#111827]/60 overflow-hidden bg-white min-w-0"
+            title={card.label}
+          >
+            <div className={cn('w-1.5 shrink-0', card.color)} />
+            <div className="flex flex-1 items-center justify-between gap-2 px-2 py-1 min-w-0">
+              <span className="text-[11px] font-semibold text-on-surface-variant truncate">{card.label}</span>
+              <span className={cn('text-sm font-extrabold tabular-nums', value ? 'text-on-surface' : 'text-on-surface-variant/50')}>{value}</span>
             </div>
           </div>
         );
@@ -264,17 +284,16 @@ export default function PowerBIDashboardView({
   );
 
   return (
-	    <div className="space-y-6">
-	      <div className="flex items-start justify-between gap-4">
+	    <div className="space-y-3">
+	      <div className="flex items-start justify-between gap-4 -mt-1">
 	        <div>
-	          <div className="text-sm font-bold text-on-surface">Dashboard</div>
-	          <div className="text-xs text-on-surface-variant mt-0.5">Overview & shortcuts</div>
+	          <div />
 	        </div>
 	        <div className="text-xs font-semibold text-on-surface-variant">{formatDDMMYYYY(new Date())}</div>
 	      </div>
 
-			        <div className="bg-surface-container-lowest rounded-md border-2 border-[#374151] p-4 shadow-[0_1px_3px_rgba(0,0,0,0.15)]">
-	              <div className="flex items-center justify-between gap-3 mb-3 pb-2 border-b-2 border-[#374151]">
+			        <div className="bg-surface-container-lowest rounded-md border-2 border-[#374151] p-3 shadow-[0_1px_3px_rgba(0,0,0,0.15)]">
+	              <div className="flex items-center justify-between gap-3 mb-2 pb-1.5 border-b-2 border-[#374151]">
 	                <div className="font-headline font-bold text-sm text-on-surface">Quick Actions</div>
                     <button
                       type="button"
@@ -347,18 +366,18 @@ export default function PowerBIDashboardView({
 		          </div>
 		        </div>
 
-	        <div className="bg-surface-container-lowest rounded-md border-2 border-[#374151] p-4 shadow-[0_1px_3px_rgba(0,0,0,0.15)]">
-	          <div className="flex items-center justify-between gap-2 mb-3">
+	        <div className="bg-surface-container-lowest rounded-md border-2 border-[#374151] p-3 shadow-[0_1px_3px_rgba(0,0,0,0.15)]">
+	          <div className="flex items-center justify-between gap-2 mb-2">
 	            <div className="font-headline font-bold text-sm text-on-surface">Daily Activity</div>
 	            {dailyLoading ? <div className="text-xs text-on-surface-variant">Loading...</div> : null}
 	          </div>
-          <div className="flex items-center gap-2 overflow-x-auto mb-4">
+          <div className="flex items-center gap-1.5 overflow-x-auto mb-2">
 	            {dayTabs.map((t) => (
 	              <button
 	                key={t.iso}
 	                type="button"
 	                className={cn(
-                    'px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap border transition-colors',
+                    'px-2.5 py-1 rounded-md text-[11px] font-bold whitespace-nowrap border transition-colors',
                     activeDayIso === t.iso
                       ? 'bg-primary text-on-primary border-[#111827]'
                       : 'bg-surface-container-lowest text-on-surface-variant border-[#111827] hover:bg-surface-container-high'
@@ -371,12 +390,11 @@ export default function PowerBIDashboardView({
           </div>
           {dailyError ? <div className="text-xs text-error">{dailyError}</div> : null}
           {!dailyError ? (
-            <div className="space-y-5">
-              <div className="space-y-3">
+            <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
                 <div className="flex items-center justify-between gap-3">
                   <div>
-                    <div className="text-sm font-bold text-on-surface">Masters</div>
-                    <div className="text-xs text-on-surface-variant">Breakdown of actual master records created on the selected date.</div>
+                    <div className="text-xs font-bold uppercase tracking-wide text-on-surface">Masters</div>
                   </div>
                   <div className="text-xs font-semibold text-on-surface-variant">
                     Total: <span className="text-on-surface">{Number(dailyCounts.masters ?? 0)}</span>
@@ -385,11 +403,10 @@ export default function PowerBIDashboardView({
                 {renderDailyCards(dailyMasterCards, { ...dailyMastersBreakdown, masters: Number(dailyCounts.masters ?? 0) })}
               </div>
 
-              <div className="border-t border-[#111827]/20 pt-5 space-y-3">
+              <div className="space-y-1.5 border-t xl:border-t-0 xl:border-l border-[#111827]/20 pt-2 xl:pt-0 xl:pl-3">
                 <div className="flex items-center justify-between gap-3">
                   <div>
-                    <div className="text-sm font-bold text-on-surface">Operations</div>
-                    <div className="text-xs text-on-surface-variant">Purchase and stock movement transactions created on the selected date.</div>
+                    <div className="text-xs font-bold uppercase tracking-wide text-on-surface">Operations</div>
                   </div>
                   <div className="text-xs font-semibold text-on-surface-variant">
                     Total: <span className="text-on-surface">{Number(dailyCounts.operations ?? 0)}</span>
@@ -405,51 +422,45 @@ export default function PowerBIDashboardView({
           ) : null}
         </div>
 
-		      <div className="bg-surface-container-lowest rounded-md border-2 border-[#374151] p-6 shadow-[0_1px_3px_rgba(0,0,0,0.15)]">
-		        <div className="flex items-center justify-between gap-3 mb-4">
-            <div>
-              <div className="font-headline font-bold text-sm text-on-surface">Pending Tasks</div>
-              <div className="text-xs text-on-surface-variant mt-0.5">
-                Total pending: <span className="font-bold text-on-surface tabular-nums">{pendingTotal}</span>
-              </div>
-            </div>
+		      <div className="bg-surface-container-lowest rounded-md border-2 border-[#374151] p-3 shadow-[0_1px_3px_rgba(0,0,0,0.15)]">
+		        <div className="flex items-center justify-between gap-3 mb-2">
+          <div className="font-headline font-bold text-sm text-on-surface">
+            Pending Tasks <span className="ml-1 text-xs font-semibold text-on-surface-variant">Total: <span className="font-bold text-on-surface tabular-nums">{pendingTotal}</span></span>
+          </div>
             {pendingLoading ? <div className="text-xs text-on-surface-variant">Loading...</div> : null}
           </div>
           {pendingError ? <div className="text-xs text-error">Failed to load: {pendingError}</div> : null}
           {!pendingError ? (
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[640px] text-left border-collapse border-2 border-[#111827]">
-                <thead>
-                  <tr className="bg-primary text-on-primary">
-                    <th className="px-3 py-2 text-[11px] font-bold uppercase tracking-widest border border-[#111827] border-b-2">Task</th>
-                    <th className="px-3 py-2 text-[11px] font-bold uppercase tracking-widest border border-[#111827] border-b-2">Pending</th>
-                    <th className="px-3 py-2 text-[11px] font-bold uppercase tracking-widest border border-[#111827] border-b-2">Open</th>
-                  </tr>
-                </thead>
-                <tbody>
-	                  {pendingQueueItems.map((item, idx) => {
-	                    const Icon = pendingIconByKey[item.key] ?? ClipboardList;
-	                    return (
-                      <tr key={item.key} className={cn(pendingRowBg(idx), 'border-b border-[#111827]/70')}>
-                        <td className="px-3 py-2 text-sm border border-[#111827]/70">
-                          <span className="inline-flex items-center gap-2 font-semibold text-on-surface">
-                            <Icon size={16} />
-                            {item.label}
-                          </span>
-                        </td>
-                        <td className="px-3 py-2 text-sm border border-[#111827]/70 tabular-nums font-bold text-on-surface">
-                          {pendingCounts[item.key] ?? 0}
-                        </td>
-	                        <td className="px-3 py-2 text-sm border border-[#111827]/70">
-	                          <button type="button" className="btn btn-sm border-2 border-[#111827] hover:border-[#0f172a]" onClick={() => onNavigatePendingQueue(item.key)}>
-                            Open
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5 gap-1.5">
+              {pendingQueueItems.map((item) => {
+                const Icon = pendingIconByKey[item.key] ?? ClipboardList;
+                const count = pendingCounts[item.key] ?? 0;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    title={`Open ${item.label}`}
+                    className={cn(
+                      'flex items-center justify-between gap-2 rounded border px-2 py-1.5 text-left transition-colors min-w-0',
+                      count ? 'border-[#111827]/60 bg-white hover:bg-blue-50' : 'border-[#111827]/20 bg-surface-container-lowest hover:bg-surface-container-high'
+                    )}
+                    onClick={() => onNavigatePendingQueue(item.key)}
+                  >
+                    <span className={cn('inline-flex items-center gap-1.5 text-[11px] font-semibold truncate', count ? 'text-on-surface' : 'text-on-surface-variant')}>
+                      <Icon size={13} className="shrink-0" />
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    <span
+                      className={cn(
+                        'shrink-0 min-w-[1.75rem] rounded px-1.5 text-center text-xs font-bold tabular-nums',
+                        count ? 'bg-red-50 text-red-700 border border-red-300' : 'text-on-surface-variant/60'
+                      )}
+                    >
+                      {count}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           ) : null}
 	      </div>
