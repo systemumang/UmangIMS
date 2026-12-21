@@ -275,7 +275,7 @@ export default function PowerBIDashboardView({
             <div className={cn('w-1.5 shrink-0', card.color)} />
             <div className="flex flex-1 items-center justify-between gap-2 px-2 py-1 min-w-0">
               <span className="text-[11px] font-semibold text-on-surface-variant truncate">{card.label}</span>
-              <span className={cn('text-sm font-extrabold tabular-nums', value ? 'text-on-surface' : 'text-on-surface-variant/50')}>{value}</span>
+              {value ? <span className="text-sm font-extrabold tabular-nums text-on-surface">{value}</span> : null}
             </div>
           </div>
         );
@@ -450,14 +450,11 @@ export default function PowerBIDashboardView({
                       <Icon size={13} className="shrink-0" />
                       <span className="truncate">{item.label}</span>
                     </span>
-                    <span
-                      className={cn(
-                        'shrink-0 min-w-[1.75rem] rounded px-1.5 text-center text-xs font-bold tabular-nums',
-                        count ? 'bg-red-50 text-red-700 border border-red-300' : 'text-on-surface-variant/60'
-                      )}
-                    >
-                      {count}
-                    </span>
+                    {count ? (
+                      <span className="shrink-0 min-w-[1.75rem] rounded px-1.5 text-center text-xs font-bold tabular-nums bg-red-50 text-red-700 border border-red-300">
+                        {count}
+                      </span>
+                    ) : null}
                   </button>
                 );
               })}

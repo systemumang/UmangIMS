@@ -375,9 +375,9 @@ export default function Sidebar({
 			                <button key={t.key} type="button" onClick={() => onNavigateMastersTab?.(t.key)} className={cn(subRowClass, activeMastersTab === t.key ? subActiveClass : subInactiveClass)}>
 		                    <span className="flex items-center justify-between gap-2 w-full">
 			                     <span>{t.label}</span>
-	                      <span className="inline-flex min-w-[20px] h-5 px-1.5 items-center justify-center rounded bg-primary/15 text-on-surface text-[11px] font-bold">
-	                        {Number(mastersCounts?.[t.key] ?? 0)}
-	                      </span>
+	                      {Number(mastersCounts?.[t.key] ?? 0) > 0 ? (
+                          <span className="inline-flex min-w-[20px] h-5 px-1.5 items-center justify-center rounded bg-primary/15 text-on-surface text-[11px] font-bold">{Number(mastersCounts?.[t.key] ?? 0)}</span>
+                        ) : null}
 	                    </span>
 		                </button>
 		              ))}
@@ -415,14 +415,11 @@ export default function Sidebar({
                       return (
                     <span className="flex items-center justify-between gap-2 w-full">
                       <span>{q.label}</span>
-                      <span
-                        className={cn(
-                          'inline-flex min-w-[20px] h-5 px-1.5 items-center justify-center rounded text-[11px] font-bold',
-                          count > 0 ? 'bg-red-100 text-red-700 border border-red-500' : 'bg-primary/15 text-on-surface'
-                        )}
-                      >
-                        {count}
-                      </span>
+                      {count > 0 ? (
+                        <span className="inline-flex min-w-[20px] h-5 px-1.5 items-center justify-center rounded text-[11px] font-bold bg-red-100 text-red-700 border border-red-500">
+                          {count}
+                        </span>
+                      ) : null}
                     </span>
                       );
                     })()}
@@ -462,10 +459,8 @@ export default function Sidebar({
                       )}
                         {it.label}
                       </span>
-                      {!stockViewsWithoutCounts.has(it.key) ? (
-                        <span className="inline-flex min-w-[20px] h-5 px-1.5 items-center justify-center rounded bg-primary/15 text-on-surface text-[11px] font-bold">
-                          {Number(stockCounts?.[it.key as StockCountKey] ?? 0)}
-                        </span>
+                      {!stockViewsWithoutCounts.has(it.key) && Number(stockCounts?.[it.key as StockCountKey] ?? 0) > 0 ? (
+                        <span className="inline-flex min-w-[20px] h-5 px-1.5 items-center justify-center rounded bg-primary/15 text-on-surface text-[11px] font-bold">{Number(stockCounts?.[it.key as StockCountKey] ?? 0)}</span>
                       ) : null}
                     </span>
                   </button>
@@ -528,9 +523,9 @@ export default function Sidebar({
                           {it.key === 'pos' ? <Receipt size={14} /> : it.key === 'grns' ? <Truck size={14} /> : it.key === 'payments' ? <CreditCard size={14} /> : <FileText size={14} />}
                           {it.label}
                         </span>
-                        <span className="inline-flex min-w-[20px] h-5 px-1.5 items-center justify-center rounded bg-primary/15 text-on-surface text-[11px] font-bold">
-                          {Number((purchaseMastersCounts as any)?.[it.key] ?? 0)}
-                        </span>
+                        {Number((purchaseMastersCounts as any)?.[it.key] ?? 0) > 0 ? (
+                          <span className="inline-flex min-w-[20px] h-5 px-1.5 items-center justify-center rounded bg-primary/15 text-on-surface text-[11px] font-bold">{Number((purchaseMastersCounts as any)?.[it.key] ?? 0)}</span>
+                        ) : null}
                       </span>
                     </button>
                   ))}
