@@ -16457,6 +16457,23 @@ app.get('/api/reports/pending-order', async (req, res) => {
 });
 
 // --- Invoices ---
+// Friendly message when a supplier's invoice number is already entered.
+async function existingInvoiceMessage(pool, supplierId, invoiceNo, excludeInvoiceId = '') {
+  const [[row]] = await pool.query(
+    `SELECT inv.invoice_number AS invoiceNo, inv.invoice_date AS invoiceDate, po.po_number AS poNumber
+       FROM invoices inv
+       LEFT JOIN purchase_orders po ON po.id = inv.po_id
+      WHERE inv.supplier_id = ? AND inv.invoice_number = ? AND inv.id <> ?
+      LIMIT 1`,
+    [supplierId, invoiceNo, excludeInvoiceId || '']
+  );
+  if (!row) return null;
+  const d = toIsoDate(row.invoiceDate);
+  const dateText = d ? ` dated ${d.split('-').reverse().join('/')}` : '';
+  const poText = row.poNumber ? ` against PO ${row.poNumber}` : '';
+  return `This invoice is already saved: ${row.invoiceNo}${dateText}${poText}. Please do not enter it again.`;
+}
+
 async function handleCreateInvoice(req, res) {
   try {
     const pool = getMysqlPool();
@@ -16477,6 +16494,10 @@ async function handleCreateInvoice(req, res) {
       if (String(poRow.status ?? '').trim().toLowerCase() === 'draft') return res.status(400).json({ error: 'Draft PO cannot be used for invoice.' });
 	    const supplierId = String(poRow.supplierId ?? '').trim();
     if (!supplierId) return res.status(500).json({ error: 'PO is missing supplierId' });
+    {
+      const dupMessage = await existingInvoiceMessage(pool, supplierId, supplierInvoiceNo);
+      if (dupMessage) return res.status(409).json({ error: dupMessage });
+    }
 
     const courierCharge = Math.max(0, num(req.body?.courierCharge, 0));
     const packingCharge = Math.max(0, num(req.body?.packingCharge, 0));
@@ -16691,7 +16712,11 @@ async function handleCreateInvoice(req, res) {
       },
     });
   } catch (e) {
-    res.status(500).json({ error: e instanceof Error ? e.message : String(e) });
+    const message = e instanceof Error ? e.message : String(e);
+    if (message.includes('ER_DUP_ENTRY') || message.includes('Duplicate entry')) {
+      return res.status(409).json({ error: 'This invoice is already saved for this supplier. Please do not enter it again.' });
+    }
+    res.status(500).json({ error: message });
   }
 }
 
@@ -17437,7 +17462,11 @@ app.put('/api/invoices/:id', async (req, res) => {
 
     res.json({ ok: true });
   } catch (e) {
-    res.status(500).json({ error: e instanceof Error ? e.message : String(e) });
+    const message = e instanceof Error ? e.message : String(e);
+    if (message.includes('ER_DUP_ENTRY') || message.includes('Duplicate entry')) {
+      return res.status(409).json({ error: 'This invoice number is already saved for this supplier.' });
+    }
+    res.status(500).json({ error: message });
   }
 });
 
