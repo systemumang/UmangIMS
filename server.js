@@ -840,6 +840,29 @@ function getMysqlPool() {
 	      await ensureColumn('purchase_order_items', 'dim_pcs', 'INT NULL');
 	      await ensureColumn('purchase_order_items', 'dim_unit', 'VARCHAR(8) NULL');
 	      await ensureColumn('purchase_order_items', 'unit_override', 'VARCHAR(64) NULL');
+	      // The same supplier invoice number may be recorded more than once (e.g. one
+	      // supplier bill covering several POs), so the unique key is replaced by a
+	      // plain index.  The app warns before saving a repeat.
+	      try {
+	        const [invIdx] = await pool.query(
+	          `SELECT INDEX_NAME AS name, NON_UNIQUE AS nonUnique,
+	                  GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) AS cols
+	             FROM INFORMATION_SCHEMA.STATISTICS
+	            WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'invoices'
+	            GROUP BY INDEX_NAME, NON_UNIQUE`
+	        );
+	        const list = Array.isArray(invIdx) ? invIdx : [];
+	        const uniqueDup = list.filter((r) => Number(r.nonUnique) === 0 && String(r.cols) === 'supplier_id,invoice_number');
+	        if (uniqueDup.length) {
+	          if (!list.some((r) => r.name === 'idx_invoices_supplier_invoice')) {
+	            await pool.query('ALTER TABLE invoices ADD INDEX idx_invoices_supplier_invoice (supplier_id, invoice_number)');
+	          }
+	          for (const r of uniqueDup) await pool.query(`ALTER TABLE invoices DROP INDEX \`${String(r.name).replace(/`/g, '')}\``);
+	          console.log('Allowed repeated supplier invoice numbers (dropped unique key).');
+	        }
+	      } catch (e) {
+	        console.error('Unable to relax invoice number unique key:', e instanceof Error ? e.message : e);
+	      }
 	      await ensureColumn('purchase_order_items', 'remarks', 'TEXT NULL');
 	      await ensureColumn('purchase_order_items', 'description', 'TEXT NULL');
 	      await ensureColumn('purchase_order_items', 'line_order', 'INT NULL');
@@ -16471,7 +16494,7 @@ async function existingInvoiceMessage(pool, supplierId, invoiceNo, excludeInvoic
   const d = toIsoDate(row.invoiceDate);
   const dateText = d ? ` dated ${d.split('-').reverse().join('/')}` : '';
   const poText = row.poNumber ? ` against PO ${row.poNumber}` : '';
-  return `This invoice is already saved: ${row.invoiceNo}${dateText}${poText}. Please do not enter it again.`;
+  return `This invoice is already saved: ${row.invoiceNo}${dateText}${poText}.`;
 }
 
 async function handleCreateInvoice(req, res) {
@@ -16494,9 +16517,9 @@ async function handleCreateInvoice(req, res) {
       if (String(poRow.status ?? '').trim().toLowerCase() === 'draft') return res.status(400).json({ error: 'Draft PO cannot be used for invoice.' });
 	    const supplierId = String(poRow.supplierId ?? '').trim();
     if (!supplierId) return res.status(500).json({ error: 'PO is missing supplierId' });
-    {
+    if (req.body?.allowDuplicate !== true) {
       const dupMessage = await existingInvoiceMessage(pool, supplierId, supplierInvoiceNo);
-      if (dupMessage) return res.status(409).json({ error: dupMessage });
+      if (dupMessage) return res.status(409).json({ error: dupMessage, code: 'DUPLICATE_INVOICE' });
     }
 
     const courierCharge = Math.max(0, num(req.body?.courierCharge, 0));

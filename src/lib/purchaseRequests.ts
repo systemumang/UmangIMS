@@ -563,13 +563,24 @@ export async function createInvoice(poId: string, input: {
             inputUnit?: 'ft' | 'm' | string;
           }> 
 			}) {
-			  const res = await fetch(`/api/pos/${encodeURIComponent(poId)}/invoice`, {
-			    method: 'POST',
-			    headers: { 'Content-Type': 'application/json' },
-		    body: JSON.stringify(input),
-		  });
-			  return requireOk<{ invoice?: any; error?: string }>(res, 'Failed to create invoice');
-			}
+  const send = (allowDuplicate: boolean) =>
+    fetch(`/api/pos/${encodeURIComponent(poId)}/invoice`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(allowDuplicate ? { ...input, allowDuplicate: true } : input),
+    });
+  let res = await send(false);
+  if (res.status === 409) {
+    // Same supplier invoice number already recorded: ask before saving it again.
+    const data = await res.clone().json().catch(() => null);
+    if (data?.code === 'DUPLICATE_INVOICE') {
+      const ok = window.confirm(`${data.error}\n\nDo you still want to save this invoice again?`);
+      if (!ok) throw new Error('Not saved. This invoice is already saved.');
+      res = await send(true);
+    }
+  }
+  return requireOk<{ invoice?: any; error?: string }>(res, 'Failed to create invoice');
+}
 
 export async function createCreditVoucher(
   poId: string,
