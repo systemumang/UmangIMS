@@ -36,14 +36,49 @@ import { Trash2 } from 'lucide-react';
 				  type User,
 				} from '@/src/lib/masters';
 
+type StockAvailability = {
+  inStock: number;
+  unit: string;
+  otherStores: Array<{ storeId: string; storeName: string; qty: number }>;
+  alreadyRequested: number;
+  prPendingQty: number;
+  poInProgressQty: number;
+  pos: Array<{ poId: string; poNumber: string; pendingQty: number; requiredDate: string }>;
+};
+
+function fmtQty(n: number) {
+  const v = Math.round((Number(n) || 0) * 1000) / 1000;
+  return String(v);
+}
+
+function fmtShortDate(iso: string) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso ?? ''));
+  return m ? `${m[3]}/${m[2]}` : '';
+}
+
+const chipBase = 'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold';
+const chipOk = `${chipBase} bg-emerald-50 border-emerald-300 text-emerald-700`;
+const chipBad = `${chipBase} bg-red-50 border-red-300 text-red-700`;
+const chipInfo = `${chipBase} bg-blue-50 border-blue-300 text-blue-700`;
+const chipWarn = `${chipBase} bg-amber-50 border-amber-300 text-amber-700`;
+const chipMute = `${chipBase} bg-slate-50 border-slate-300 text-slate-600`;
+const miniBtn = 'inline-flex items-center rounded-md border border-primary px-2 py-0.5 text-[11px] font-bold text-primary bg-white hover:bg-blue-50';
+const miniBtnFill = 'inline-flex items-center rounded-md border border-primary px-2 py-0.5 text-[11px] font-bold text-white bg-primary hover:opacity-90';
+
 export default function ItemIssueView({
   onCreated,
   onCancel,
   materialRequest,
+  onRaisePr,
+  onTransfer,
 }: {
   onCreated: (newId?: string) => void;
   onCancel: () => void;
   materialRequest?: any;
+  /** Open a new PR pre-filled with the shortfall. */
+  onRaisePr?: (prefill: { firmId: string; items: Array<{ itemNameId: string; specs: Record<string, string>; quantity: number }> }) => void;
+  /** Open the stock transfer form. */
+  onTransfer?: () => void;
 }) {
   type ItemDraft = {
     itemId: string;
@@ -93,6 +128,47 @@ export default function ItemIssueView({
 		  const [firmId, setFirmId] = useState('');
 		  const [items, setItems] = useState<ItemDraft[]>([{ itemId: '', itemNameId: '', item: '', quantity: '', specification: '', specs: {} }]);
 	  const [itemRowErrors, setItemRowErrors] = useState<string[]>([]);
+  const [availability, setAvailability] = useState<Record<string, StockAvailability>>({});
+  const [availabilityLoading, setAvailabilityLoading] = useState(false);
+  const resolvedItemIdsKey = useMemo(
+    () => Array.from(new Set(items.map((r) => String(r.itemId ?? '').trim()).filter(Boolean))).sort().join(','),
+    [items]
+  );
+  useEffect(() => {
+    if (!firmId || !resolvedItemIdsKey) {
+      setAvailability({});
+      return;
+    }
+    const ac = new AbortController();
+    const timer = window.setTimeout(() => {
+      const params = new URLSearchParams({ firmId, storeId: storeId || '', itemIds: resolvedItemIdsKey });
+      if (materialRequest?.id) params.set('excludeMaterialRequestId', String(materialRequest.id));
+      setAvailabilityLoading(true);
+      fetch(`/api/stock/availability?${params.toString()}`, { signal: ac.signal })
+        .then(async (res) => {
+          const data = await res.json().catch(() => null);
+          if (!res.ok) throw new Error(data?.error || 'Failed to load stock');
+          setAvailability((data?.items ?? {}) as Record<string, StockAvailability>);
+        })
+        .catch(() => {
+          if (!ac.signal.aborted) setAvailability({});
+        })
+        .finally(() => {
+          if (!ac.signal.aborted) setAvailabilityLoading(false);
+        });
+    }, 300);
+    return () => {
+      ac.abort();
+      window.clearTimeout(timer);
+    };
+  }, [firmId, storeId, resolvedItemIdsKey, materialRequest?.id]);
+
+  const shortageFor = (row: { itemId: string; quantity: string }) => {
+    const a = availability[String(row.itemId ?? '').trim()];
+    const qty = Number(row.quantity);
+    if (!a || !Number.isFinite(qty) || qty <= 0) return 0;
+    return Math.max(0, qty - Math.max(0, a.inStock));
+  };
 	  const [itemNames, setItemNames] = useState<ItemName[]>([]);
 	  const [loadingItemNames, setLoadingItemNames] = useState(true);
 	  const [units, setUnits] = useState<Unit[]>([]);
@@ -844,6 +920,68 @@ export default function ItemIssueView({
 				                  </button>
 					                </div>
 					          </div>
+                      {(() => {
+                        const itemId = String(row.itemId ?? '').trim();
+                        if (!itemId || !firmId) return null;
+                        const a = availability[itemId];
+                        if (!a) {
+                          return (
+                            <div className="md:col-span-12 px-3 pb-2 text-[11px] text-on-surface-variant">
+                              {availabilityLoading ? 'Checking stock...' : null}
+                            </div>
+                          );
+                        }
+                        const unit = a.unit ? ` ${a.unit}` : '';
+                        const short = shortageFor(row);
+                        const free = Math.max(0, a.inStock - a.alreadyRequested);
+                        const firstPo = a.pos[0];
+                        return (
+                          <div className={['md:col-span-12 px-3 pb-2 pt-1 flex flex-wrap items-center gap-1.5', short > 0 ? 'bg-red-50/60' : 'bg-surface-container-low'].join(' ')}>
+                            {!storeId ? (
+                              <span className={chipMute}>Select Issuing Store to see stock</span>
+                            ) : a.inStock <= 0 ? (
+                              <span className={chipBad}>✕ Out of Stock{short > 0 ? ` — Short by ${fmtQty(short)}` : ''}</span>
+                            ) : short > 0 ? (
+                              <span className={chipBad}>⚠ In Stock: {fmtQty(a.inStock)}{unit} — Short by {fmtQty(short)}</span>
+                            ) : (
+                              <span className={chipOk}>✓ In Stock: {fmtQty(a.inStock)}{unit}</span>
+                            )}
+                            {a.alreadyRequested > 0 ? <span className={chipMute}>Already requested: {fmtQty(a.alreadyRequested)}</span> : null}
+                            {storeId && a.alreadyRequested > 0 && a.inStock > 0 ? <span className={chipOk}>Free: {fmtQty(free)}</span> : null}
+                            {short > 0 && a.otherStores.length ? (
+                              <>
+                                {a.otherStores.slice(0, 2).map((st) => (
+                                  <span key={st.storeId} className={chipWarn}>{st.storeName}: {fmtQty(st.qty)} available</span>
+                                ))}
+                                {onTransfer ? (
+                                  <button type="button" className={miniBtn} onClick={() => { if (window.confirm('Open Stock Transfer? This issue form will be closed.')) onTransfer(); }}>
+                                    Transfer
+                                  </button>
+                                ) : null}
+                              </>
+                            ) : short > 0 ? (
+                              <span className={chipMute}>Other stores: none</span>
+                            ) : null}
+                            <span className={a.prPendingQty > 0 ? chipInfo : chipMute}>PR Pending Approval: {fmtQty(a.prPendingQty)}</span>
+                            <span className={a.poInProgressQty > 0 ? chipInfo : chipMute} title={a.pos.map((p) => `${p.poNumber}: ${fmtQty(p.pendingQty)}${p.requiredDate ? ` (due ${fmtShortDate(p.requiredDate)})` : ''}`).join('\n')}>
+                              PO In Progress: {fmtQty(a.poInProgressQty)}
+                              {firstPo ? ` · ${firstPo.poNumber}${firstPo.requiredDate ? ` · due ${fmtShortDate(firstPo.requiredDate)}` : ''}${a.pos.length > 1 ? ` +${a.pos.length - 1}` : ''}` : ''}
+                            </span>
+                            {short > 0 && onRaisePr && row.itemNameId ? (
+                              <button
+                                type="button"
+                                className={miniBtnFill}
+                                onClick={() => {
+                                  if (!window.confirm(`Raise a PR for ${fmtQty(short)}? This issue form will be closed.`)) return;
+                                  onRaisePr({ firmId, items: [{ itemNameId: row.itemNameId, specs: { ...(row.specs ?? {}) }, quantity: Math.ceil(short * 1000) / 1000 }] });
+                                }}
+                              >
+                                + Raise PR for {fmtQty(short)}
+                              </button>
+                            ) : null}
+                          </div>
+                        );
+                      })()}
 					            </div>
 						          ))}
 								          <div className="border-t border-outline-variant bg-surface-container-lowest px-2 py-2 flex items-center justify-between gap-3">
@@ -858,6 +996,11 @@ export default function ItemIssueView({
 					            </div>
 
 						            <div className="flex items-center gap-2">
+                      {storeId && items.some((r) => shortageFor(r) > 0) ? (
+                        <span className="text-xs font-semibold text-error">
+                          {items.filter((r) => shortageFor(r) > 0).length} item(s) short of stock
+                        </span>
+                      ) : null}
 								              <button
 								                type="button"
 							                onClick={onCancel}
@@ -903,6 +1046,14 @@ export default function ItemIssueView({
 				                    setError('Please select a Department for Internal Use issues.');
 				                    return;
 				                  }
+
+                  const shortRows = storeId ? items.filter((r) => shortageFor(r) > 0) : [];
+                  if (shortRows.length) {
+                    const ok = window.confirm(
+                      `${shortRows.length} item${shortRows.length > 1 ? 's are' : ' is'} short of stock in this store. Issue anyway?`
+                    );
+                    if (!ok) return;
+                  }
 
 					                  setSaving(true);
 						                  createIssue({

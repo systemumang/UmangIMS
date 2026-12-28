@@ -105,7 +105,7 @@ async function resolveItemPhotoUrls(pool, photos) {
 
 // Any change (POST/PUT/PATCH/DELETE) makes the cached sidebar counts stale.
 app.use('/api', (req, res, next) => {
-  if (req.method !== 'GET' && req.method !== 'HEAD') res.on('finish', () => { sidebarCountsCache.staleAt = 0; });
+  if (req.method !== 'GET' && req.method !== 'HEAD') res.on('finish', () => { sidebarCountsCache.staleAt = 0; invalidateInventorySheetCache(); });
   next();
 });
 
@@ -1671,6 +1671,111 @@ app.get('/api/sidebar-counts', async (_req, res) => {
         });
     }
     res.json(await sidebarCountsCache.inFlight);
+  } catch (e) {
+    res.status(500).json({ error: e instanceof Error ? e.message : String(e) });
+  }
+});
+
+// --- Stock availability for the Issue form ------------------------------
+// Per item: stock in the chosen store (same figures as the Inventory sheet),
+// stock in the firm's other stores, quantity already requested on open
+// material requests, quantity on PRs pending approval and quantity on open
+// (non-draft, non-cancelled) POs not yet received.
+const inventorySheetCache = new Map(); // firmId -> { at, rows }
+const INVENTORY_SHEET_CACHE_MS = 30 * 1000;
+function invalidateInventorySheetCache() {
+  inventorySheetCache.clear();
+}
+async function getInventorySheetRows(firmId) {
+  const hit = inventorySheetCache.get(firmId);
+  if (hit && Date.now() - hit.at < INVENTORY_SHEET_CACHE_MS) return hit.rows;
+  const d = new Date();
+  const fyStart = d.getMonth() + 1 >= 4 ? d.getFullYear() : d.getFullYear() - 1;
+  const year = `${fyStart}-${String((fyStart + 1) % 100).padStart(2, '0')}`;
+  const data = await internalGetJson(`/api/inventory/sheet?firmId=${encodeURIComponent(firmId)}&year=${encodeURIComponent(year)}`);
+  const rows = Array.isArray(data?.rows) ? data.rows : [];
+  inventorySheetCache.set(firmId, { at: Date.now(), rows });
+  return rows;
+}
+
+app.get('/api/stock/availability', async (req, res) => {
+  try {
+    const pool = getMysqlPool();
+    if (!pool) return res.status(500).json({ error: 'Database is not configured.' });
+    const firmId = String(req.query.firmId ?? '').trim();
+    const storeId = String(req.query.storeId ?? '').trim();
+    const excludeMaterialRequestId = String(req.query.excludeMaterialRequestId ?? '').trim();
+    const itemIds = Array.from(
+      new Set(String(req.query.itemIds ?? '').split(',').map((x) => x.trim()).filter(Boolean))
+    ).slice(0, 100);
+    if (!firmId) return res.status(400).json({ error: 'firmId is required' });
+    if (!itemIds.length) return res.json({ items: {} });
+
+    const out = {};
+    for (const id of itemIds) {
+      out[id] = { inStock: 0, unit: '', otherStores: [], alreadyRequested: 0, prPendingQty: 0, poInProgressQty: 0, pos: [] };
+    }
+
+    const sheetRows = await getInventorySheetRows(firmId);
+    const wanted = new Set(itemIds);
+    for (const r of sheetRows) {
+      const itemId = String(r.itemId ?? '');
+      if (!wanted.has(itemId)) continue;
+      const bal = Number(r.balance ?? 0) || 0;
+      if (r.unit && !out[itemId].unit) out[itemId].unit = String(r.unit);
+      if (storeId && String(r.storeId ?? '') === storeId) out[itemId].inStock += bal;
+      else if (bal > 0) out[itemId].otherStores.push({ storeId: String(r.storeId ?? ''), storeName: String(r.storeName ?? ''), qty: bal });
+    }
+
+    const [mrRows] = await pool.query(
+      `SELECT mri.item_id AS itemId, SUM(GREATEST(COALESCE(mri.quantity, 0) - COALESCE(mri.issued_quantity, 0), 0)) AS qty
+         FROM material_request_items mri
+         INNER JOIN material_requests mr ON mr.id = mri.request_id
+        WHERE mri.item_id IN (?)
+          AND LOWER(COALESCE(mr.status, '')) NOT IN ('closed', 'rejected', 'cancelled')
+          AND mr.id <> ?
+        GROUP BY mri.item_id`,
+      [itemIds, excludeMaterialRequestId || '']
+    );
+    for (const r of Array.isArray(mrRows) ? mrRows : []) out[String(r.itemId)].alreadyRequested = Number(r.qty ?? 0) || 0;
+
+    const [prRows] = await pool.query(
+      `SELECT pri.item_id AS itemId, SUM(COALESCE(pri.requested_qty, 0)) AS qty
+         FROM purchase_requisition_items pri
+         INNER JOIN purchase_requisitions pr ON pr.id = pri.pr_id
+        WHERE pri.item_id IN (?) AND pr.status = 'pending' AND pr.firm_id = ?
+        GROUP BY pri.item_id`,
+      [itemIds, firmId]
+    );
+    for (const r of Array.isArray(prRows) ? prRows : []) out[String(r.itemId)].prPendingQty = Number(r.qty ?? 0) || 0;
+
+    const [poRows] = await pool.query(
+      `SELECT poi.item_id AS itemId, po.id AS poId, po.po_number AS poNumber, po.required_date AS requiredDate,
+              SUM(COALESCE(poi.quantity, 0) - COALESCE(poi.cancelled_qty, 0)) AS orderedQty,
+              (SELECT COALESCE(SUM(gi.received_qty), 0)
+                 FROM grns g INNER JOIN grn_items gi ON gi.grn_id = g.id
+                WHERE g.po_id = po.id AND gi.item_id = poi.item_id) AS receivedQty
+         FROM purchase_order_items poi
+         INNER JOIN purchase_orders po ON po.id = poi.po_id
+        WHERE poi.item_id IN (?)
+          AND po.firm_id = ?
+          AND po.cancel_reason IS NULL
+          AND LOWER(COALESCE(po.status, '')) NOT IN ('draft', 'cancelled', 'closed')
+        GROUP BY poi.item_id, po.id, po.po_number, po.required_date`,
+      [itemIds, firmId]
+    );
+    for (const r of Array.isArray(poRows) ? poRows : []) {
+      const pending = (Number(r.orderedQty ?? 0) || 0) - (Number(r.receivedQty ?? 0) || 0);
+      if (pending <= 1e-9) continue;
+      const row = out[String(r.itemId)];
+      row.poInProgressQty += pending;
+      row.pos.push({ poId: String(r.poId), poNumber: String(r.poNumber ?? ''), pendingQty: pending, requiredDate: toIsoDate(r.requiredDate) || '' });
+    }
+    for (const id of itemIds) {
+      out[id].pos.sort((a, b) => String(a.requiredDate || '9999').localeCompare(String(b.requiredDate || '9999')));
+      out[id].otherStores.sort((a, b) => b.qty - a.qty);
+    }
+    res.json({ items: out });
   } catch (e) {
     res.status(500).json({ error: e instanceof Error ? e.message : String(e) });
   }

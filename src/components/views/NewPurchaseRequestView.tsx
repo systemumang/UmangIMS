@@ -35,12 +35,20 @@ import { Trash2 } from 'lucide-react';
             type Priority,
 					} from '@/src/lib/masters';
 
+export type PurchaseRequestPrefill = {
+  firmId?: string;
+  items: Array<{ itemNameId: string; specs: Record<string, string>; quantity: number }>;
+};
+
 export default function NewPurchaseRequestView({
   onCreated,
   onCancel,
+  prefill,
 }: {
   onCreated: (newId?: string) => void;
   onCancel: () => void;
+  /** Items to start with, e.g. the shortfall from the Issue form. */
+  prefill?: PurchaseRequestPrefill | null;
 }) {
   type ItemDraft = {
     itemNameId: string;
@@ -138,8 +146,12 @@ export default function NewPurchaseRequestView({
           const [loadingPriorities, setLoadingPriorities] = useState(true);
 				  const [requestedByUserId, setRequestedByUserId] = useState('');
 		  const [requiredDate, setRequiredDate] = useState(() => new Date().toISOString().slice(0, 10));
-		  const [firmId, setFirmId] = useState('');
-				  const [items, setItems] = useState<ItemDraft[]>([{ itemNameId: '', length: '', breadth: '', pcs: '1', quantity: '', priorityId: '', specs: {} }]);
+		  const [firmId, setFirmId] = useState(() => prefill?.firmId ?? '');
+				  const [items, setItems] = useState<ItemDraft[]>(() =>
+            prefill?.items?.length
+              ? prefill.items.map((it) => ({ itemNameId: it.itemNameId, length: '', breadth: '', pcs: '1', quantity: String(it.quantity), priorityId: '', specs: { ...(it.specs ?? {}) } }))
+              : [{ itemNameId: '', length: '', breadth: '', pcs: '1', quantity: '', priorityId: '', specs: {} }]
+          );
 		  const [itemRowErrors, setItemRowErrors] = useState<string[]>([]);
 		  const [reqCreateValueRowIndex, setReqCreateValueRowIndex] = useState<number | null>(null);
 		  const [reqCreateValueSpecId, setReqCreateValueSpecId] = useState<string>('');
@@ -156,6 +168,19 @@ export default function NewPurchaseRequestView({
 	  const [loadingMasterItems, setLoadingMasterItems] = useState(true);
 	  const [specs, setSpecs] = useState<Specification[]>([]);
 	  const [specValueOptions, setSpecValueOptions] = useState<Record<string, SpecificationValue[]>>({});
+  const [prefillSpecsLoaded, setPrefillSpecsLoaded] = useState(false);
+  useEffect(() => {
+    if (prefillSpecsLoaded || !prefill?.items?.length || !itemNames.length) return;
+    setPrefillSpecsLoaded(true);
+    for (const it of prefill.items) {
+      for (const specId of getItemNameSpecIds(it.itemNameId)) {
+        const key = specValueKey(it.itemNameId, specId);
+        fetchSpecificationValues(specId, { itemNameId: it.itemNameId })
+          .then((vals) => setSpecValueOptions((m) => ({ ...m, [key]: vals })))
+          .catch(() => {});
+      }
+    }
+  }, [prefill, itemNames, prefillSpecsLoaded]);
 	  const specNameById = useMemo(() => Object.fromEntries(specs.map((s) => [s.id, s.name])), [specs]);
 
     const unitNameById = useMemo(() => Object.fromEntries(units.map((u) => [u.id, u.name])), [units]);

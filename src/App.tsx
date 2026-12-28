@@ -8,6 +8,7 @@ const PurchasingView = lazy(() => import('./components/views/PurchasingView'));
 const OperationsView = lazy(() => import('./components/views/OperationsView'));
 const SupplierAdvancesView = lazy(() => import('./components/views/SupplierAdvancesView'));
 const NewPurchaseRequestView = lazy(() => import('./components/views/NewPurchaseRequestView'));
+import type { PurchaseRequestPrefill } from './components/views/NewPurchaseRequestView';
 const PurchaseRequestDetailView = lazy(() => import('./components/views/PurchaseRequestDetailView'));
 const MastersView = lazy(() => import('./components/views/MastersView'));
 const VehicleMasterView = lazy(() => import('./components/views/VehicleMasterView'));
@@ -224,6 +225,7 @@ export default function App() {
   // fails (e.g. an older server build), fall back to loading each list.
   const [sidebarCountsFallback, setSidebarCountsFallback] = useState(false);
   const [courierOpenAdd, setCourierOpenAdd] = useState(false);
+  const [prPrefill, setPrPrefill] = useState<PurchaseRequestPrefill | null>(null);
   const closeCourierAdd = useCallback(() => setCourierOpenAdd(false), []);
   const inFlightRef = useRef(0);
   const mountedRef = useRef(true);
@@ -912,7 +914,7 @@ export default function App() {
 		        onNewPurchaseRequest={() => {
 		          setSelectedRequestId(null);
               hideSidebarAfterViewChange();
-		          setView('newPurchaseRequest');
+		          setPrPrefill(null); setView('newPurchaseRequest');
 		        }}
 		        onDirectPo={() => {
 	          setSelectedRequestId(null);
@@ -999,7 +1001,7 @@ export default function App() {
 	                        onNewPurchaseRequest={() => {
 	                          setSelectedRequestId(null);
                             hideSidebarAfterViewChange();
-	                          setView('newPurchaseRequest');
+	                          setPrPrefill(null); setView('newPurchaseRequest');
 	                        }}
 	                        onDirectPo={() => {
 	                          setSelectedRequestId(null);
@@ -1063,7 +1065,7 @@ export default function App() {
 	                    onAddPurchaseRequest={() => {
 	                      setSelectedRequestId(null);
                         hideSidebarAfterViewChange();
-	                      setView('newPurchaseRequest');
+	                      setPrPrefill(null); setView('newPurchaseRequest');
 	                    }}
 		            />
 		          ) : null}
@@ -1083,7 +1085,9 @@ export default function App() {
 		          ) : null}
 	          {view === 'newPurchaseRequest' ? (
 	            <NewPurchaseRequestView
+                  prefill={prPrefill}
 	              onCreated={(newId) => {
+                    setPrPrefill(null);
 	                setSelectedRequestId(newId ?? null);
 	                setMastersExpanded(false);
 	                setStockMasterExpanded(false);
@@ -1094,6 +1098,7 @@ export default function App() {
 	                setView('queueApprovePr');
 	              }}
 	              onCancel={() => {
+                    setPrPrefill(null);
 	                setSelectedRequestId(null);
 	                setView('purchasing');
               }}
@@ -1167,6 +1172,17 @@ export default function App() {
 		              {stockMasterTab === 'itemIssue' ? (
 		                <ItemIssueView
 		                  materialRequest={activeMaterialRequest}
+                      onRaisePr={(prefill) => {
+                        setActiveMaterialRequest(null);
+                        setPrPrefill(prefill);
+                        setSelectedRequestId(null);
+                        setView('newPurchaseRequest');
+                      }}
+                      onTransfer={() => {
+                        setActiveMaterialRequest(null);
+                        setStockMasterTab('transfer');
+                        setView('stockMaster');
+                      }}
 		                  onCreated={() => {
 		                    setActiveMaterialRequest(null);
 		                    setView('issueMaster');
