@@ -21,6 +21,12 @@ import {
 type Props = {
   mode: 'all' | 'pending';
   currentUserName?: string;
+  /** Open the Add Courier form as soon as the screen opens (Dashboard quick action). */
+  openAddOnMount?: boolean;
+  onOpenAddHandled?: () => void;
+  /** Render only the Add Courier form (e.g. as a popup on the Dashboard). */
+  addOnly?: boolean;
+  onAddClosed?: () => void;
 };
 
 const STATUS_OPTIONS: CourierStatus[] = ['In Progress', 'Received', 'Cancel'];
@@ -58,7 +64,7 @@ function Modal({ title, children, onClose }: { title: string; children: React.Re
   );
 }
 
-export default function CourierTrackingView({ mode, currentUserName = '' }: Props) {
+export default function CourierTrackingView({ mode, currentUserName = '', openAddOnMount = false, onOpenAddHandled, addOnly = false, onAddClosed }: Props) {
   const [rows, setRows] = useState<CourierRow[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -76,6 +82,15 @@ export default function CourierTrackingView({ mode, currentUserName = '' }: Prop
   const [filterPoId, setFilterPoId] = useState('');
 
   const [addOpen, setAddOpen] = useState(false);
+  const closeAdd = () => {
+    setAddOpen(false);
+    onAddClosed?.();
+  };
+  useEffect(() => {
+    if (!openAddOnMount) return;
+    setAddOpen(true);
+    onOpenAddHandled?.();
+  }, [openAddOnMount, onOpenAddHandled]);
   const [detailsFor, setDetailsFor] = useState<CourierRow | null>(null);
   const [updates, setUpdates] = useState<CourierUpdateRow[]>([]);
   const [updatesLoading, setUpdatesLoading] = useState(false);
@@ -230,9 +245,10 @@ export default function CourierTrackingView({ mode, currentUserName = '' }: Prop
         expectedDate,
         createdBy: currentUserName || undefined,
       });
-      setAddOpen(false);
       resetAddForm();
-      loadRows();
+      if (addOnly) window.alert('Courier saved.');
+      else loadRows();
+      closeAdd();
     } catch (e) {
       setFormError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -280,6 +296,8 @@ export default function CourierTrackingView({ mode, currentUserName = '' }: Prop
 
   return (
     <div className="space-y-4">
+      {!addOnly ? (
+        <>
       <div className="bg-surface-container-lowest rounded-xl border border-outline-variant shadow-sm overflow-hidden">
         <div className="p-4 border-b border-outline-variant bg-surface-container-low flex items-center justify-between gap-3 flex-wrap">
           <div>
@@ -377,8 +395,11 @@ export default function CourierTrackingView({ mode, currentUserName = '' }: Prop
         </div>
       </div>
 
+        </>
+      ) : null}
+
       {addOpen ? (
-        <Modal title="Add Courier" onClose={() => setAddOpen(false)}>
+        <Modal title="Add Courier" onClose={closeAdd}>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <label className="space-y-1"><div className={labelClass}>Date *</div><input className={inputClass} type="date" value={date} onChange={(e) => setDate(e.target.value)} /></label>
             <label className="space-y-1"><div className={labelClass}>Courier No. *</div><input className={inputClass} value={courierNo} onChange={(e) => setCourierNo(e.target.value)} /></label>
@@ -418,7 +439,7 @@ export default function CourierTrackingView({ mode, currentUserName = '' }: Prop
             </div>
           </div>
           {formError ? <div className="mt-4 text-sm text-error bg-red-50 border border-red-200 rounded-md px-3 py-2">{formError}</div> : null}
-          <div className="mt-5 flex justify-end gap-2"><button type="button" className="btn" onClick={() => setAddOpen(false)}>Cancel</button><button type="button" className="btn-primary" onClick={submitAdd} disabled={saving}>{saving ? 'Saving...' : 'Save'}</button></div>
+          <div className="mt-5 flex justify-end gap-2"><button type="button" className="btn" onClick={closeAdd}>Cancel</button><button type="button" className="btn-primary" onClick={submitAdd} disabled={saving}>{saving ? 'Saving...' : 'Save'}</button></div>
         </Modal>
       ) : null}
 

@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LayoutDashboard } from 'lucide-react';
 import Sidebar, { purchaseMastersMenuItems, type NavView, type PendingQueueKey, type PurchaseMastersTab, type StockCountKey, type StockMasterTab } from './components/Sidebar';
 import TopBar from './components/TopBar';
@@ -223,6 +223,8 @@ export default function App() {
   // All sidebar numbers come from one cached server request.  If that request
   // fails (e.g. an older server build), fall back to loading each list.
   const [sidebarCountsFallback, setSidebarCountsFallback] = useState(false);
+  const [courierOpenAdd, setCourierOpenAdd] = useState(false);
+  const closeCourierAdd = useCallback(() => setCourierOpenAdd(false), []);
   const inFlightRef = useRef(0);
   const mountedRef = useRef(true);
   const hideTimerRef = useRef<number | null>(null);
@@ -1005,6 +1007,7 @@ export default function App() {
                             hideSidebarAfterViewChange();
 	                          setView('directPo');
 	                        }}
+                        onAddCourier={() => setCourierOpenAdd(true)}
                         onNavigateStock={(next) => {
                           setSelectedRequestId(null);
                           setMastersExpanded(false);
@@ -1138,7 +1141,21 @@ export default function App() {
 	            {view === 'reportPendingOrder' ? <PendingOrderReportView /> : null}
             {view === 'reportFastMovingItems' ? <FastMovingItemsReportView onOpenIssueMaster={(item) => { setIssueMasterItemFilter(item); setView('issueMaster'); }} /> : null}
             {view === 'reportSlowMovingItems' ? <SlowMovingItemsReportView /> : null}
-                {view === 'couriers' ? <CourierTrackingView mode="all" currentUserName={currentUser?.name || currentUser?.loginId || ''} /> : null}
+                {courierOpenAdd ? (
+                  <CourierTrackingView
+                    mode="all"
+                    addOnly
+                    openAddOnMount
+                    onAddClosed={closeCourierAdd}
+                    currentUserName={currentUser?.name || currentUser?.loginId || ''}
+                  />
+                ) : null}
+                {view === 'couriers' ? (
+                  <CourierTrackingView
+                    mode="all"
+                    currentUserName={currentUser?.name || currentUser?.loginId || ''}
+                  />
+                ) : null}
                 {view === 'pendingReceipt' ? <CourierTrackingView mode="pending" currentUserName={currentUser?.name || currentUser?.loginId || ''} /> : null}
 	              {view === 'settingsCatalogue' ? <SettingsCatalogueView /> : null}
 	              {view === 'gst' ? <GstView /> : null}

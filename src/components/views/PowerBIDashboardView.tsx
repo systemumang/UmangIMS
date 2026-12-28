@@ -95,11 +95,13 @@ export default function PowerBIDashboardView({
   onNavigatePendingQueue,
   onNewPurchaseRequest,
   onDirectPo,
+  onAddCourier,
   onNavigateStock,
 }: {
   onNavigatePendingQueue: (key: PendingQueueKey) => void;
   onNewPurchaseRequest: () => void;
   onDirectPo: () => void;
+  onAddCourier?: () => void;
   onNavigateStock: (view: 'inventory' | 'issueMaster' | 'returnMaster' | 'damageMaster' | 'transferMaster' | 'physicalStock' | 'physicalStockMaster') => void;
 }) {
   const [pendingCounts, setPendingCounts] = useState<Record<PendingQueueKey, number>>(() => ({} as any));
@@ -343,6 +345,12 @@ export default function PowerBIDashboardView({
               <Plus size={14} />
               Direct PO
             </button>
+	            {onAddCourier ? (
+	              <button type="button" className="btn btn-sm whitespace-nowrap border-2 border-[#111827] hover:border-[#0f172a]" onClick={onAddCourier}>
+	                <Truck size={14} />
+	                Add Courier
+	              </button>
+	            ) : null}
 	            <button type="button" className="btn btn-sm whitespace-nowrap border-2 border-[#111827] hover:border-[#0f172a]" onClick={() => onNavigateStock('inventory')}>
               <Package size={14} />
               Inventory
