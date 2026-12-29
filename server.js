@@ -15168,6 +15168,7 @@ app.get('/api/dashboard/activity', async (req, res) => {
       returns,
       damages,
       transfers,
+      couriers,
     ] = await Promise.all([
       countByDay('firms'),
       countByDay('stores'),
@@ -15191,6 +15192,7 @@ app.get('/api/dashboard/activity', async (req, res) => {
       countByDay('item_returns'),
       countByDay('item_damages'),
       countByDay('item_transfers'),
+      countByDay('couriers'),
     ]);
 
     // Count actual payment entries by payment_date rather than generic invoice updates.
@@ -15224,6 +15226,7 @@ app.get('/api/dashboard/activity', async (req, res) => {
       returns,
       damages,
       transfers,
+      couriers,
     };
     const operations = Object.values(operationsBreakdown).reduce((sum, count) => sum + Number(count ?? 0), 0);
 

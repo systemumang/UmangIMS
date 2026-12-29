@@ -73,6 +73,7 @@ const dailyOperationsCards: DailySectionCard[] = [
   { key: 'returns', label: 'Returns', color: 'bg-cyan-700' },
   { key: 'damages', label: 'Damages', color: 'bg-rose-600' },
   { key: 'transfers', label: 'Transfers', color: 'bg-indigo-700' },
+  { key: 'couriers', label: 'Couriers', color: 'bg-orange-600' },
   { key: 'operations', label: 'Operations Total', color: 'bg-slate-800' },
   { key: 'total', label: 'Grand Total', color: 'bg-black' },
 ];
@@ -419,16 +420,6 @@ export default function PowerBIDashboardView({
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2">
                     <div className="text-xs font-bold uppercase tracking-wide text-on-surface">Operations</div>
-                    {onAddCourier ? (
-                      <button
-                        type="button"
-                        className="inline-flex items-center gap-1 rounded-md bg-primary px-2 py-0.5 text-[11px] font-bold text-white hover:opacity-90"
-                        onClick={onAddCourier}
-                      >
-                        <Truck size={12} />
-                        Add Courier
-                      </button>
-                    ) : null}
                   </div>
                   <div className="text-xs font-semibold text-on-surface-variant">
                     Total: <span className="text-on-surface">{Number(dailyCounts.operations ?? 0)}</span>
