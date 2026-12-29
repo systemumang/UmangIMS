@@ -205,10 +205,7 @@ export default function DirectPoView({
   }, [firmId, stores]);
 
   const projectOptions = useMemo(() => {
-    return projects
-      .slice()
-      .sort((a, b) => a.name.localeCompare(b.name))
-      .map((p) => ({ value: p.id, label: p.name }));
+    return projects.map((p) => ({ value: p.id, label: p.name }));
   }, [projects]);
 
   const supplierOptions = useMemo(

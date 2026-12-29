@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Download, FileSpreadsheet } from 'lucide-react';
 import SearchableSelect from '@/src/components/common/SearchableSelect';
 import { listIssues, listReturns, type StockTransaction } from '@/src/lib/stockMaster';
-import { fetchItems, fetchProjects, type Item, type Project } from '@/src/lib/masters';
+import { compareProjectNames, fetchItems, fetchProjects, type Item, type Project } from '@/src/lib/masters';
 
 type ItemUtilization = {
   itemKey: string;
@@ -151,7 +151,7 @@ export default function ProjectwiseUtilizationView() {
       });
     }
 
-    return result.sort((a, b) => a.projectName.localeCompare(b.projectName));
+    return result.sort((a, b) => compareProjectNames(a.projectName, b.projectName));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [issues, returns, projects, items]);
 

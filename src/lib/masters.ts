@@ -269,11 +269,22 @@ export async function fetchDepartments(signal?: AbortSignal): Promise<Department
   return rows.slice().sort((a, b) => a.name.localeCompare(b.name));
 }
 
+// A project made in the Umang Signage app is named "26-27/54 - (Customer)". The older ones are "26/27 - 54 - (...)", which are other projects.
+function signageProjectNo(name: string): number {
+  const m = /^\s*(\d\d)-\d\d\/(\d+)/.exec(name);
+  return m ? Number(m[1]) * 1_000_000 + Number(m[2]) : 0;
+}
+
+/** The order of projects in every list: those of the Umang Signage app first, the newest on top, then the others by name. */
+export function compareProjectNames(a: string, b: string): number {
+  return signageProjectNo(b) - signageProjectNo(a) || a.localeCompare(b);
+}
+
 export async function fetchProjects(signal?: AbortSignal): Promise<Project[]> {
   const res = await fetch('/api/masters/projects', { signal });
   const data = await requireOk<{ projects?: Project[] }>(res, 'Failed to load projects');
   const rows = Array.isArray(data.projects) ? data.projects : [];
-  return rows.slice().sort((a, b) => a.name.localeCompare(b.name));
+  return rows.slice().sort((a, b) => compareProjectNames(a.name, b.name));
 }
 
 export async function createProject(input: {

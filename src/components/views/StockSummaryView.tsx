@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Download, FileSpreadsheet } from 'lucide-react';
 import SearchableSelect from '@/src/components/common/SearchableSelect';
 import { listIssues, listReturns, type StockTransaction } from '@/src/lib/stockMaster';
-import { fetchFirms, fetchItems, fetchProjects, fetchStores, type Firm, type Item, type Project, type Store } from '@/src/lib/masters';
+import { compareProjectNames, fetchFirms, fetchItems, fetchProjects, fetchStores, type Firm, type Item, type Project, type Store } from '@/src/lib/masters';
 
 type SummaryLine = {
   id: string;
@@ -111,7 +111,7 @@ export default function StockSummaryView() {
     () =>
       Array.from(projectIdsWithRows)
         .map((id) => ({ value: id, label: projects.find((p) => p.id === id)?.name || id }))
-        .sort((a, b) => a.label.localeCompare(b.label)),
+        .sort((a, b) => compareProjectNames(a.label, b.label)),
     [projectIdsWithRows, projects]
   );
 
