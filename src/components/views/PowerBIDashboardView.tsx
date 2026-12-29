@@ -417,8 +417,18 @@ export default function PowerBIDashboardView({
 
               <div className="space-y-1.5 border-t xl:border-t-0 xl:border-l border-[#111827]/20 pt-2 xl:pt-0 xl:pl-3">
                 <div className="flex items-center justify-between gap-3">
-                  <div>
+                  <div className="flex items-center gap-2">
                     <div className="text-xs font-bold uppercase tracking-wide text-on-surface">Operations</div>
+                    {onAddCourier ? (
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-1 rounded-md bg-primary px-2 py-0.5 text-[11px] font-bold text-white hover:opacity-90"
+                        onClick={onAddCourier}
+                      >
+                        <Truck size={12} />
+                        Add Courier
+                      </button>
+                    ) : null}
                   </div>
                   <div className="text-xs font-semibold text-on-surface-variant">
                     Total: <span className="text-on-surface">{Number(dailyCounts.operations ?? 0)}</span>
